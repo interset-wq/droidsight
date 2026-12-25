@@ -13,6 +13,7 @@ from . import __version__
 from .adb import Adb
 from .cli import (
     cmd_audit,
+    cmd_events,
     cmd_find,
     cmd_input,
     cmd_key,
@@ -105,6 +106,8 @@ TOOLS: list[dict[str, Any]] = [
                 "long": {"type": "boolean", "default": False},
                 "ocr": {"type": "string", "enum": ["auto", "always", "never"], "default": "auto"},
                 "settle_ms": {"type": "integer", "default": 250},
+                "watch_ms": {"type": "integer", "default": 1500},
+                "verify": {"type": "boolean", "default": False},
             },
             "additionalProperties": False,
         },
@@ -117,6 +120,9 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "text": {"type": "string"},
                 "enter": {"type": "boolean", "default": False},
+                "watch_ms": {"type": "integer", "default": 1500},
+                "verify": {"type": "boolean", "default": False},
+                "ocr": {"type": "string", "enum": ["auto", "always", "never"], "default": "auto"},
             },
             "additionalProperties": False,
         },
@@ -126,8 +132,29 @@ TOOLS: list[dict[str, Any]] = [
         "description": "Send an Android key event by name (back/home/enter/del/tab/esc/...) or numeric keycode.",
         "inputSchema": {
             "type": "object",
-            "properties": {"key": {"type": "string"}},
+            "properties": {
+                "key": {"type": "string"},
+                "watch_ms": {"type": "integer", "default": 1500},
+                "verify": {"type": "boolean", "default": False},
+                "ocr": {"type": "string", "enum": ["auto", "always", "never"], "default": "auto"},
+            },
             "required": ["key"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_events",
+        "description": (
+            "Listen to accessibility events for a few seconds and report transient "
+            "toasts, window changes and text changes. Useful for catching messages "
+            "that disappear before a screenshot/snapshot can see them."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "seconds": {"type": "number", "default": 3.0},
+                "grep": {"type": "string"},
+            },
             "additionalProperties": False,
         },
     },
@@ -300,6 +327,8 @@ def _call_tool(adb: Adb, name: str, args: dict[str, Any]) -> dict[str, Any]:
                 y=args.get("y"),
                 long=bool(args.get("long", False)),
                 settle_ms=int(args.get("settle_ms", 250)),
+                watch_ms=int(args.get("watch_ms", 1500)),
+                verify=bool(args.get("verify", False)),
             ),
             adb,
         )
@@ -308,11 +337,40 @@ def _call_tool(adb: Adb, name: str, args: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("provide text or enter=true")
         return _run(
             cmd_input,
-            _ns(text=args.get("text"), enter=bool(args.get("enter", False))),
+            _ns(
+                ocr=ocr,
+                ocr_lang=ocr_lang,
+                ocr_psm=3,
+                text=args.get("text"),
+                enter=bool(args.get("enter", False)),
+                watch_ms=int(args.get("watch_ms", 1500)),
+                verify=bool(args.get("verify", False)),
+            ),
             adb,
         )
     if name == "android_key":
-        return _run(cmd_key, _ns(key=str(args.get("key", ""))), adb)
+        return _run(
+            cmd_key,
+            _ns(
+                ocr=ocr,
+                ocr_lang=ocr_lang,
+                ocr_psm=3,
+                key=str(args.get("key", "")),
+                watch_ms=int(args.get("watch_ms", 1500)),
+                verify=bool(args.get("verify", False)),
+            ),
+            adb,
+        )
+    if name == "android_events":
+        return _run(
+            cmd_events,
+            _ns(
+                seconds=float(args.get("seconds", 3.0)),
+                grep=args.get("grep"),
+                json=False,
+            ),
+            adb,
+        )
     if name == "android_scroll":
         return _run(
             cmd_scroll,

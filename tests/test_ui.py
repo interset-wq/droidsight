@@ -130,6 +130,37 @@ class MatchAndDiffTest(unittest.TestCase):
         matches = find_matches(snap, query="google")
         self.assertEqual(matches, [partial])
 
+    def test_find_matches_dedupes_same_bounds_preferring_clickable(self):
+        parent = UiNode(
+            source="a11y",
+            text="Submit",
+            class_name="android.view.View",
+            bounds=Bounds(100, 100, 300, 160),
+            depth=1,
+            ref="e1",
+        )
+        child = UiNode(
+            source="a11y",
+            text="Submit",
+            class_name="android.widget.TextView",
+            bounds=Bounds(100, 100, 300, 160),
+            depth=3,
+            ref="e2",
+        )
+        button = UiNode(
+            source="a11y",
+            desc="Submit",
+            class_name="android.widget.Button",
+            bounds=Bounds(100, 100, 300, 160),
+            clickable=True,
+            depth=2,
+            ref="e3",
+        )
+        snap = self._snapshot([parent, child, button])
+        matches = find_matches(snap, query="Submit")
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].ref, "e3")
+
     def test_find_matches_by_id_suffix_and_class(self):
         node = UiNode(
             source="a11y",

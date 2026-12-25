@@ -287,6 +287,7 @@ def find_matches(
     resource_id: str | None = None,
     class_name: str | None = None,
     source: str | None = None,
+    dedupe: bool = True,
 ) -> list[UiNode]:
     """Match nodes with exact-first, case-insensitive substring fallback."""
 
@@ -344,4 +345,27 @@ def find_matches(
         exact_matches = [n for n in candidates if qmatch(n, True)]
         candidates = exact_matches or [n for n in candidates if qmatch(n, False)]
 
-    return candidates
+    if not dedupe:
+        return candidates
+    # uiautomator often exposes the same clickable control as nested nodes with
+    # identical bounds (parent View + TextView + Semantics wrapper). Collapse
+    # them, preferring interactive/semantic nodes so `tap` does not report a
+    # fake ambiguity.
+    by_bounds: dict[tuple[int, int, int, int], UiNode] = {}
+    order: list[tuple[int, int, int, int]] = []
+    for node in candidates:
+        key = tuple(node.bounds.to_list())
+        if key not in by_bounds:
+            by_bounds[key] = node
+            order.append(key)
+            continue
+        current = by_bounds[key]
+        if _node_priority(node) > _node_priority(current):
+            by_bounds[key] = node
+    return [by_bounds[key] for key in order]
+
+
+def _node_priority(node: UiNode) -> tuple[int, int, int]:
+    interactive = 1 if (node.clickable or node.editable or node.checkable) else 0
+    semantic = 1 if (node.text or node.desc) else 0
+    return (interactive, semantic, -node.depth)

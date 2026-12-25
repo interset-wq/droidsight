@@ -11,6 +11,9 @@ deterministic text instead:
 - optional **OCR fallback** when an app exposes little or no accessibility text
   (WebViews, canvas/game surfaces, custom-drawn UI) — no app SDK required;
 - deterministic actions by text/desc/id/class/ref instead of guessed pixels;
+- **action feedback**: `tap`/`input`/`key` start an accessibility event watcher
+  before acting, so transient toasts/snackbars (e.g. "Login failed" that vanish
+  in <1s) and window/text changes are captured and printed after the action;
 - `wait` for appear/disappear, semantic `diff` between snapshots, per-app
   compact logs, and annotated screenshots as a last-resort visual fallback;
 - a layout/design `audit` that turns the current screen into dp sizes,
@@ -83,18 +86,25 @@ droidsight input 'alice@example.com' --enter
 droidsight tap --ref e12
 droidsight scroll down --ref e3 --fraction 0.7
 
-# 4. Wait for the result instead of sleeping
-droidsight wait --text 'Welcome' --timeout-ms 8000
+# 4. Act and immediately see transient feedback (toast/window/text events),
+#    plus optional post-action snapshot diff in one command
+droidsight tap 'Submit'                  # watches ~1.5s of accessibility events
+droidsight tap 'Login' --verify          # + snapshot & semantic diff after tap
+droidsight input 'alice@example.com' --enter --watch-ms 3000
 
-# 5. Verify what changed on screen
+# 5. Wait for the result instead of sleeping, or inspect events manually
+droidsight wait --text 'Welcome' --timeout-ms 8000
+droidsight events --seconds 3
+
+# 6. Verify what changed on screen
 droidsight snapshot --diff
 
-# 6. Design/layout feedback loop (dp box metrics, contrast, palette, targets)
+# 7. Design/layout feedback loop (dp box metrics, contrast, palette, targets)
 droidsight audit
 droidsight audit --json
 droidsight snapshot --dp
 
-# 7. On failure, compact foreground-app logs / crash buffer
+# 8. On failure, compact foreground-app logs / crash buffer
 droidsight logs --lines 60 --level W
 droidsight logs --crash --lines 40
 ```
@@ -142,6 +152,31 @@ ocr:
   fail with the candidate list and `--index N` hint instead of guessing.
 - Long text is truncated to 180 chars unless `--full-text` is passed.
 
+### Action feedback and transient messages
+
+A common failure mode is submitting a form, seeing no change, and assuming the
+tap missed — while a validation toast appeared and disappeared before the next
+screenshot. `droidsight` keeps `adb shell uiautomator events` running around
+actions:
+
+```text
+tapped [e12] Button text="Login" center=(540,1710) bounds=[120,1650,960,1770] click
+feedback: 2 event(s)
+  [window] "Login" (LoginActivity)
+  [toast] "Login failed: invalid token" (Toast)
+```
+
+- `--watch-ms` controls the post-action capture window (default 1500ms;
+  `0` disables it). Use a longer window for slow network submissions.
+- `--verify` additionally captures a fresh snapshot after the action and prints
+  `snapshot --diff` against the cached pre-action screen.
+- `events --seconds N [--grep TEXT]` listens manually for transient toasts,
+  window changes and text/content changes.
+- Target resolution prefers interactive nodes when a label exists on both a
+  wrapper and its clickable child, and collapses duplicate nodes with identical
+  bounds so `tap` does not fail on fake ambiguity.
+
+### OCR fallback
 ### OCR fallback
 
 `--ocr auto` (default) runs tesseract when the accessibility tree has almost
@@ -188,9 +223,10 @@ dependencies; only the standard library is used.
 | `snapshot [--diff] [--json] [--ocr auto\|always\|never] [--full-text] [--dp]` | Compact text UI tree with refs |
 | `find [QUERY] [--text\|--desc\|--id\|--class] [--json] [--dp]` | Search elements without tapping |
 | `audit [--json] [--min-touch-dp N] [--min-contrast N]` | Layout/design heuristic audit with dp metrics |
-| `tap [QUERY] [selectors] [--ref eN] [--index N] [--x X --y Y] [--long]` | Tap/resolved target |
-| `input TEXT [--enter]` | Type printable ASCII into focused field |
-| `key back\|home\|enter\|...` | Send Android key event |
+| `tap [QUERY] [selectors] [--ref eN] [--index N] [--x X --y Y] [--long] [--watch-ms N] [--verify]` | Tap resolved target + transient event feedback |
+| `input TEXT [--enter] [--watch-ms N] [--verify]` | Type printable ASCII into focused field |
+| `key back\|home\|enter\|...` [--watch-ms N] [--verify] | Send Android key event |
+| `events [--seconds N] [--grep TEXT] [--json]` | Listen for transient accessibility events |
 | `scroll up\|down\|left\|right [selectors\|--ref] [--fraction F]` | Scroll screen or element |
 | `swipe x1 y1 x2 y2 [--duration-ms N]` | Raw swipe |
 | `wait [selectors] [--gone] [--timeout-ms N]` | Poll until target appears/disappears |

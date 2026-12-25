@@ -55,24 +55,30 @@ def resolve_node(
     snapshot = capture_snapshot(
         adb, ocr_mode="never" if ocr_mode == "never" else "auto", ocr_lang=ocr_lang
     )
-    matches = find_matches(
-        snapshot,
-        query=query,
-        text=text,
-        desc=desc,
-        resource_id=resource_id,
-        class_name=class_name,
-    )
-    if not matches and ocr_mode != "never":
-        snapshot = capture_snapshot(adb, ocr_mode="always", ocr_lang=ocr_lang)
-        matches = find_matches(
+    matches = _prefer_interactive(
+        find_matches(
             snapshot,
             query=query,
             text=text,
             desc=desc,
             resource_id=resource_id,
             class_name=class_name,
-            source="ocr" if not any(v is not None for v in (resource_id, class_name)) else None,
+        )
+    )
+    if not matches and ocr_mode != "never":
+        snapshot = capture_snapshot(adb, ocr_mode="always", ocr_lang=ocr_lang)
+        matches = _prefer_interactive(
+            find_matches(
+                snapshot,
+                query=query,
+                text=text,
+                desc=desc,
+                resource_id=resource_id,
+                class_name=class_name,
+                source="ocr"
+                if not any(v is not None for v in (resource_id, class_name))
+                else None,
+            )
         )
     if not matches:
         raise SelectionError("no element matched the selector")
@@ -90,6 +96,15 @@ def resolve_node(
             f"{len(matches)} elements matched; pass --index N (0-based):\n{preview}"
         )
     return matches[0], snapshot
+
+
+def _prefer_interactive(matches: list[UiNode]) -> list[UiNode]:
+    interactive = [
+        node
+        for node in matches
+        if node.clickable or node.long_clickable or node.editable or node.checkable
+    ]
+    return interactive or matches
 
 
 def resolve_ref(adb: Adb, ref: str) -> UiNode:

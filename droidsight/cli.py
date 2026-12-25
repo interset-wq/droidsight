@@ -30,6 +30,7 @@ from .actions import (
 from .adb import Adb, AdbError
 from .analyze import audit_snapshot
 from .cache import cache_dir, load_last_snapshot, save_last_snapshot
+from .events import EventWatcher, FeedbackSession, format_feedback, meaningful_events
 from .device import (
     SnapshotError,
     capture_snapshot,
@@ -81,6 +82,46 @@ def _capture(
         ocr_psm=getattr(args, "ocr_psm", 3),
         screenshot=screenshot,
     )
+
+
+def _verify_after_action(args: argparse.Namespace, adb: Adb) -> None:
+    snap_args = argparse.Namespace(
+        ocr=getattr(args, "ocr", "auto"),
+        ocr_lang=getattr(args, "ocr_lang", "chi_sim+eng"),
+        ocr_psm=getattr(args, "ocr_psm", 3),
+        json=False,
+        full_text=False,
+        no_bounds=False,
+        dp=False,
+        diff=True,
+    )
+    cmd_snapshot(snap_args, adb)
+
+
+def _do_action(
+    args: argparse.Namespace,
+    adb: Adb,
+    action,
+    result_text: str,
+) -> int:
+    watch_ms = int(getattr(args, "watch_ms", 0) or 0)
+    session = FeedbackSession(adb, watch_ms)
+    session.begin()
+    try:
+        action()
+    except Exception:
+        session.abort()
+        raise
+    events = session.finish()
+    print(result_text)
+    if watch_ms > 0:
+        if not session.available:
+            print("feedback: event watcher unavailable")
+        else:
+            print(format_feedback(events))
+    if getattr(args, "verify", False):
+        _verify_after_action(args, adb)
+    return 0
 
 
 def _print_snapshot_text(
@@ -200,56 +241,104 @@ def cmd_audit(args: argparse.Namespace, adb: Adb) -> int:
 
 
 def cmd_tap(args: argparse.Namespace, adb: Adb) -> int:
+    pre_snapshot = None
     if args.x is not None or args.y is not None:
         if args.x is None or args.y is None:
             raise SelectionError("--x and --y must be used together")
-        tap(adb, args.x, args.y, long=args.long, settle_ms=args.settle_ms)
-        print(f"tapped center=({args.x},{args.y})")
-        return 0
-    if args.ref:
+        cx, cy = args.x, args.y
+        result_text = f"tapped center=({cx},{cy})"
+    elif args.ref:
         node = resolve_ref(adb, args.ref)
         cx, cy = node.bounds.center
-        tap(adb, cx, cy, long=args.long, settle_ms=args.settle_ms)
-        print(f"tapped {format_node(node)}")
-        return 0
-    has_selector = any(
-        v is not None
-        for v in (args.query, args.text, args.desc, args.resource_id, args.class_name)
-    )
-    if not has_selector:
-        raise SelectionError("specify a query, --ref, or --x/--y")
-    node, _ = resolve_node(
+        result_text = f"tapped {format_node(node)}"
+    else:
+        has_selector = any(
+            v is not None
+            for v in (args.query, args.text, args.desc, args.resource_id, args.class_name)
+        )
+        if not has_selector:
+            raise SelectionError("specify a query, --ref, or --x/--y")
+        node, pre_snapshot = resolve_node(
+            adb,
+            query=args.query,
+            text=args.text,
+            desc=args.desc,
+            resource_id=args.resource_id,
+            class_name=args.class_name,
+            index=args.index,
+            ocr_mode=args.ocr,
+            ocr_lang=args.ocr_lang,
+        )
+        cx, cy = node.bounds.center
+        result_text = f"tapped {format_node(node)}"
+    if args.verify and pre_snapshot is not None:
+        save_last_snapshot(pre_snapshot)
+    return _do_action(
+        args,
         adb,
-        query=args.query,
-        text=args.text,
-        desc=args.desc,
-        resource_id=args.resource_id,
-        class_name=args.class_name,
-        index=args.index,
-        ocr_mode=args.ocr,
-        ocr_lang=args.ocr_lang,
+        lambda: tap(adb, cx, cy, long=args.long, settle_ms=args.settle_ms),
+        result_text,
     )
-    cx, cy = node.bounds.center
-    tap(adb, cx, cy, long=args.long, settle_ms=args.settle_ms)
-    print(f"tapped {format_node(node)}")
-    return 0
 
 
 def cmd_input(args: argparse.Namespace, adb: Adb) -> int:
     if args.text is None and not args.enter:
         raise ValueError("provide text or --enter")
     if args.text is not None:
-        input_text(adb, args.text, enter=args.enter)
-        print(f"input: {args.text!r}{' + enter' if args.enter else ''}")
-    else:
-        press_key(adb, "enter")
-        print("key: enter")
-    return 0
+        text = args.text
+        enter = args.enter
+        return _do_action(
+            args,
+            adb,
+            lambda: input_text(adb, text, enter=enter),
+            f"input: {text!r}{' + enter' if enter else ''}",
+        )
+    return _do_action(args, adb, lambda: press_key(adb, "enter"), "key: enter")
 
 
 def cmd_key(args: argparse.Namespace, adb: Adb) -> int:
-    press_key(adb, args.key)
-    print(f"key: {args.key}")
+    key = args.key
+    return _do_action(
+        args,
+        adb,
+        lambda: press_key(adb, key),
+        f"key: {key}",
+    )
+
+
+def cmd_events(args: argparse.Namespace, adb: Adb) -> int:
+    watcher = EventWatcher(adb)
+    if not watcher.start():
+        watcher.stop()
+        raise RuntimeError("unable to start Android event watcher")
+    watcher.clear()
+    time.sleep(max(0.1, args.seconds))
+    raw_events = watcher.stop()
+    events = meaningful_events(raw_events)
+    if args.grep:
+        needle = args.grep.casefold()
+        events = [
+            e
+            for e in events
+            if needle
+            in (
+                f"{e.label} {e.desc} {e.class_name} {e.package} {e.event_type}"
+            ).casefold()
+        ]
+    if args.json:
+        print(json.dumps([e.to_dict() for e in events], ensure_ascii=False, indent=2))
+        return 0
+    if not events:
+        print("events: none")
+        return 0
+    print(f"events: {len(events)}")
+    for event in events[:30]:
+        detail = event.label or event.class_name or "(no text)"
+        short_class = event.class_name.rsplit(".", 1)[-1] if event.class_name else ""
+        suffix = f" ({short_class})" if short_class and short_class != "null" else ""
+        print(
+            f"  [{event.category}] {json.dumps(detail, ensure_ascii=False)}{suffix}"
+        )
     return 0
 
 
@@ -577,16 +666,42 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--y", type=int)
     p.add_argument("--long", action="store_true", help="long press")
     p.add_argument("--settle-ms", type=int, default=250)
+    p.add_argument(
+        "--watch-ms",
+        type=int,
+        default=1500,
+        help="capture transient toasts/events after action (0 disables)",
+    )
+    p.add_argument(
+        "--verify",
+        action="store_true",
+        help="capture snapshot and show semantic diff after action",
+    )
     p.set_defaults(func=cmd_tap)
 
     p = sub.add_parser("input", help="type ASCII text into focused field")
     p.add_argument("text", nargs="?")
     p.add_argument("--enter", action="store_true", help="press enter after text")
+    _add_snapshot_opts(p)
+    p.add_argument("--watch-ms", type=int, default=1500)
+    p.add_argument("--verify", action="store_true")
     p.set_defaults(func=cmd_input)
 
     p = sub.add_parser("key", help="send an Android key event")
     p.add_argument("key", help="name (back/home/enter/...) or numeric keycode")
+    _add_snapshot_opts(p)
+    p.add_argument("--watch-ms", type=int, default=1500)
+    p.add_argument("--verify", action="store_true")
     p.set_defaults(func=cmd_key)
+
+    p = sub.add_parser(
+        "events",
+        help="listen for accessibility events (transient toasts, window/text changes)",
+    )
+    p.add_argument("--seconds", type=float, default=3.0)
+    p.add_argument("--grep", help="filter output by substring")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_events)
 
     p = sub.add_parser("scroll", help="swipe to scroll a screen or element")
     p.add_argument("direction", choices=["up", "down", "left", "right"])
