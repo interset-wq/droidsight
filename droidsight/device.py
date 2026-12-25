@@ -193,15 +193,48 @@ def capture_snapshot(
 ) -> Snapshot:
     if ocr_mode not in {"auto", "always", "never"}:
         raise ValueError("ocr_mode must be auto, always or never")
-    xml_text = dump_ui_xml(adb)
-    try:
-        parsed = parse_ui_dump(xml_text)
-    except ValueError as exc:
-        raise SnapshotError(str(exc)) from exc
+    companion = getattr(adb, "companion", None)
+    package = ""
+    activity = ""
+    rotation = 0
+    density_dpi = 0
+    width = 0
+    height = 0
+    a11y_nodes: list[UiNode] = []
+    used_companion = False
+    if companion is not None:
+        try:
+            data = companion.snapshot()
+            if not data.get("ok"):
+                raise RuntimeError(str(data.get("error", "companion snapshot failed")))
+            a11y_nodes = [
+                UiNode.from_dict(item)
+                for item in (data.get("nodes") or [])
+                if isinstance(item, dict)
+            ]
+            package = str(data.get("package") or "")
+            activity = str(data.get("activity") or "")
+            rotation = int(data.get("rotation") or 0)
+            density_dpi = int(data.get("density_dpi") or 0)
+            width = int(data.get("screen_width") or 0)
+            height = int(data.get("screen_height") or 0)
+            used_companion = True
+        except Exception:  # noqa: BLE001 - fall back to adb/uiautomator
+            used_companion = False
+            a11y_nodes = []
+    if not used_companion:
+        xml_text = dump_ui_xml(adb)
+        try:
+            parsed = parse_ui_dump(xml_text)
+        except ValueError as exc:
+            raise SnapshotError(str(exc)) from exc
+        a11y_nodes = parsed.nodes
+        package = parsed.package
+        rotation = parsed.rotation
 
-    labeled = [n for n in parsed.nodes if n.text or n.desc]
+    labeled = [n for n in a11y_nodes if n.text or n.desc]
     label_chars = sum(len(n.text) + len(n.desc) for n in labeled)
-    has_webview = any("WebView" in n.class_name for n in parsed.nodes)
+    has_webview = any("WebView" in n.class_name for n in a11y_nodes)
     auto_ocr = label_chars < 20 or (has_webview and len(labeled) < 5)
     want_ocr = ocr_mode == "always" or (ocr_mode == "auto" and auto_ocr)
 
@@ -243,13 +276,23 @@ def capture_snapshot(
 
     if png:
         width, height = png_size(png)
-    else:
+    elif width <= 0 or height <= 0:
         width, height = _parse_wm_size(adb.shell_text("wm size"))
 
-    package, activity = get_foreground(adb)
-    if not package:
-        package = parsed.package
-    nodes = [*parsed.nodes, *ocr_nodes]
+    if not used_companion:
+        package_fg, activity_fg = get_foreground(adb)
+        package = package_fg or package
+        activity = activity_fg
+        density_dpi = screen_density_dpi(adb)
+    elif not activity or activity.startswith("android."):
+        package_fg, activity_fg = get_foreground(adb)
+        if not package:
+            package = package_fg
+        if activity_fg:
+            activity = activity_fg
+        if density_dpi <= 0:
+            density_dpi = screen_density_dpi(adb)
+    nodes = [*a11y_nodes, *ocr_nodes]
     assign_refs(nodes)
     return Snapshot(
         serial=adb.serial,
@@ -257,8 +300,8 @@ def capture_snapshot(
         activity=activity,
         screen_width=width,
         screen_height=height,
-        rotation=parsed.rotation,
-        density_dpi=screen_density_dpi(adb),
+        rotation=rotation,
+        density_dpi=density_dpi,
         nodes=nodes,
         captured_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         ocr_used=ocr_used,

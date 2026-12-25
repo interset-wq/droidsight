@@ -8,6 +8,13 @@
   fallback for WebView/canvas surfaces.
 - Semantic snapshot diff, wait loops, annotated screenshot fallback, and a
   stdlib-only MCP stdio server.
+- Bundled on-device accessibility agent (`droidsight agent install`): tiny
+  Android 8+ APK with no network permissions exposing a loopback socket for
+  fast accessibility snapshots/actions, direct `ACTION_CLICK`, `ACTION_SET_TEXT`
+  Unicode input, gesture tap/swipe fallback, and an on-device ring buffer of
+  transient toast/window/text/announcement events. `droidsight` auto-selects it
+  when connected and falls back to pure adb/uiautomator otherwise
+  (`--engine auto|adb|agent`).
 - `audit` layout/design heuristic report: dp sizes, touch targets below 48dp,
   partial overlaps, clipping, estimated text contrast from screenshot pixels,
   dominant palette and common left edges. `snapshot`/`find --dp` show dp sizes.

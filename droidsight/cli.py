@@ -30,7 +30,21 @@ from .actions import (
 from .adb import Adb, AdbError
 from .analyze import audit_snapshot
 from .cache import cache_dir, load_last_snapshot, save_last_snapshot
-from .events import EventWatcher, FeedbackSession, format_feedback, meaningful_events
+from .events import (
+    EventWatcher,
+    FeedbackSession,
+    events_from_records,
+    format_feedback,
+    meaningful_events,
+)
+from .companion import (
+    CompanionClient,
+    CompanionError,
+    agent_status,
+    disable_agent,
+    install_agent,
+    uninstall_agent,
+)
 from .device import (
     SnapshotError,
     capture_snapshot,
@@ -242,6 +256,7 @@ def cmd_audit(args: argparse.Namespace, adb: Adb) -> int:
 
 def cmd_tap(args: argparse.Namespace, adb: Adb) -> int:
     pre_snapshot = None
+    resolved_node = None
     if args.x is not None or args.y is not None:
         if args.x is None or args.y is None:
             raise SelectionError("--x and --y must be used together")
@@ -249,6 +264,7 @@ def cmd_tap(args: argparse.Namespace, adb: Adb) -> int:
         result_text = f"tapped center=({cx},{cy})"
     elif args.ref:
         node = resolve_ref(adb, args.ref)
+        resolved_node = node
         cx, cy = node.bounds.center
         result_text = f"tapped {format_node(node)}"
     else:
@@ -269,6 +285,7 @@ def cmd_tap(args: argparse.Namespace, adb: Adb) -> int:
             ocr_mode=args.ocr,
             ocr_lang=args.ocr_lang,
         )
+        resolved_node = node
         cx, cy = node.bounds.center
         result_text = f"tapped {format_node(node)}"
     if args.verify and pre_snapshot is not None:
@@ -276,7 +293,14 @@ def cmd_tap(args: argparse.Namespace, adb: Adb) -> int:
     return _do_action(
         args,
         adb,
-        lambda: tap(adb, cx, cy, long=args.long, settle_ms=args.settle_ms),
+        lambda: tap(
+            adb,
+            cx,
+            cy,
+            long=args.long,
+            settle_ms=args.settle_ms,
+            node=resolved_node,
+        ),
         result_text,
     )
 
@@ -307,13 +331,25 @@ def cmd_key(args: argparse.Namespace, adb: Adb) -> int:
 
 
 def cmd_events(args: argparse.Namespace, adb: Adb) -> int:
-    watcher = EventWatcher(adb)
-    if not watcher.start():
-        watcher.stop()
-        raise RuntimeError("unable to start Android event watcher")
-    watcher.clear()
-    time.sleep(max(0.1, args.seconds))
-    raw_events = watcher.stop()
+    wait_ms = int(max(0.1, args.seconds) * 1000)
+    raw_events = None
+    companion = getattr(adb, "companion", None)
+    if companion is not None:
+        try:
+            cursor = companion.peek_cursor()
+            raw_events = events_from_records(
+                companion.events_since(cursor, wait_ms)
+            )
+        except Exception:  # noqa: BLE001 - fall back to uiautomator events
+            raw_events = None
+    if raw_events is None:
+        watcher = EventWatcher(adb)
+        if not watcher.start():
+            watcher.stop()
+            raise RuntimeError("unable to start Android event watcher")
+        watcher.clear()
+        time.sleep(max(0.1, args.seconds))
+        raw_events = watcher.stop()
     events = meaningful_events(raw_events)
     if args.grep:
         needle = args.grep.casefold()
@@ -599,6 +635,13 @@ def cmd_doctor(args: argparse.Namespace, adb: Adb) -> int:
     except AdbError as exc:
         print(f"devices: error: {exc}")
         problems += 1
+    if getattr(adb, "companion", None) is not None:
+        print("agent: connected (fast accessibility snapshot/actions/events)")
+    else:
+        print(
+            "agent: not connected (optional; run `droidsight agent install`; "
+            "fallback uses uiautomator/input)"
+        )
     if shutil.which("tesseract"):
         print("tesseract: ok")
     else:
@@ -612,6 +655,61 @@ def cmd_doctor(args: argparse.Namespace, adb: Adb) -> int:
     return 1 if problems else 0
 
 
+def cmd_agent(args: argparse.Namespace, adb: Adb) -> int:
+    action = args.agent_action
+    if action == "install":
+        install_agent(adb)
+        status = agent_status(adb)
+        print(
+            f"agent installed: {status['package']} · "
+            f"enabled={status['enabled']} · connected={status['connected']}"
+        )
+        if status["connected"]:
+            print("fast accessibility engine is ready")
+        else:
+            print(
+                "installed, but the accessibility service is not connected yet; "
+                "check Settings → Accessibility → droidsight UI agent"
+            )
+        return 0
+    if action == "disable":
+        disable_agent(adb)
+        print("agent accessibility service disabled")
+        return 0
+    if action == "uninstall":
+        uninstall_agent(adb)
+        print("agent uninstalled")
+        return 0
+    status = agent_status(adb)
+    print(
+        f"package: {status['package']}\n"
+        f"installed: {'yes' if status['installed'] else 'no'}\n"
+        f"enabled: {'yes' if status['enabled'] else 'no'}\n"
+        f"connected: {'yes' if status['connected'] else 'no'}\n"
+        f"apk: {status['apk']}"
+    )
+    return 0
+
+
+def _attach_companion(adb: Adb, mode: str):
+    if mode == "adb":
+        return None
+    client = None
+    try:
+        client = CompanionClient.try_connect(adb)
+    except AdbError:
+        client = None
+    if client is not None:
+        adb.companion = client
+        return client
+    if mode == "agent":
+        raise CompanionError(
+            "on-device agent is not reachable. Run `droidsight agent status` "
+            "or `droidsight agent install` first."
+        )
+    return None
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="droidsight",
@@ -623,6 +721,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("-s", "--serial", help="device serial (or ANDROID_SERIAL)")
+    parser.add_argument(
+        "--engine",
+        choices=["auto", "adb", "agent"],
+        default=os.environ.get("DROIDSIGHT_ENGINE", "auto"),
+        help="UI engine: auto prefers the on-device accessibility agent when "
+        "connected, adb forces uiautomator/input (default: auto)",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("state", help="show foreground app, activity and device info")
@@ -756,6 +861,18 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("doctor", help="check adb, device, OCR and Pillow availability")
     p.set_defaults(func=cmd_doctor)
 
+    p = sub.add_parser(
+        "agent",
+        help="install/status/disable/uninstall the fast on-device accessibility agent",
+    )
+    p.add_argument(
+        "agent_action",
+        choices=["install", "status", "disable", "uninstall"],
+        nargs="?",
+        default="status",
+    )
+    p.set_defaults(func=cmd_agent)
+
     p = sub.add_parser("mcp", help="run MCP stdio server")
     p.set_defaults(func=None)
     return parser
@@ -765,15 +882,29 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     adb = Adb(serial=args.serial)
+    client = None
     try:
+        if args.command != "agent":
+            client = _attach_companion(adb, args.engine)
         if args.command == "mcp":
             from .mcp import serve_mcp
 
             serve_mcp(adb)
             return 0
         return args.func(args, adb)
-    except (AdbError, SnapshotError, SelectionError, OcrError, ValueError, RuntimeError) as exc:
+    except (
+        AdbError,
+        CompanionError,
+        SnapshotError,
+        SelectionError,
+        OcrError,
+        ValueError,
+        RuntimeError,
+    ) as exc:
         if os.environ.get("DROIDSIGHT_DEBUG"):
             raise
         print(f"error: {exc}", file=os.sys.stderr)
         return 1
+    finally:
+        if client is not None:
+            client.close()

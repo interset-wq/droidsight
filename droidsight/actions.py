@@ -131,7 +131,27 @@ def tap(
     *,
     long: bool = False,
     settle_ms: int = 250,
+    node: UiNode | None = None,
 ) -> None:
+    companion = getattr(adb, "companion", None)
+    if companion is not None:
+        selector = None
+        if node is not None:
+            selector = {
+                "text": node.text,
+                "desc": node.desc,
+                "resource_id": node.resource_id,
+                "class": node.class_name,
+                "bounds": node.bounds.to_list(),
+            }
+        try:
+            result = companion.tap(x, y, long=long, node=selector)
+            if result.get("ok"):
+                if settle_ms > 0:
+                    time.sleep(settle_ms / 1000.0)
+                return
+        except Exception:  # noqa: BLE001 - fall back to adb input
+            pass
     if long:
         adb.shell(f"input swipe {x} {y} {x} {y} 650")
     else:
@@ -154,10 +174,21 @@ def press_key(adb: Adb, key: str) -> None:
 
 
 def input_text(adb: Adb, text: str, *, enter: bool = False) -> None:
+    companion = getattr(adb, "companion", None)
+    if companion is not None:
+        try:
+            result = companion.input_text(text, enter=enter)
+            if result.get("ok"):
+                if enter and not result.get("enter"):
+                    adb.shell("input keyevent 66")
+                return
+        except Exception:  # noqa: BLE001 - fall back to adb input
+            pass
     if any(ord(ch) > 126 or ord(ch) < 32 for ch in text):
         raise ValueError(
             "adb `input text` only supports printable ASCII reliably; "
-            "non-ASCII text requires an IME-specific helper/clipboard tool"
+            "install/enable the droidsight accessibility agent for Unicode "
+            "text input"
         )
     encoded = text.replace(" ", "%s")
     adb.shell(f"input text {shlex.quote(encoded)}")
@@ -174,6 +205,18 @@ def swipe(
     *,
     duration_ms: int = 300,
 ) -> None:
+    companion = getattr(adb, "companion", None)
+    if companion is not None:
+        try:
+            result = companion.swipe(
+                x1, y1, x2, y2, duration_ms=duration_ms
+            )
+            if result.get("ok"):
+                if duration_ms > 0:
+                    time.sleep(duration_ms / 1000.0)
+                return
+        except Exception:  # noqa: BLE001 - fall back to adb input
+            pass
     adb.shell(f"input swipe {x1} {y1} {x2} {y2} {duration_ms}")
 
 

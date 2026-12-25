@@ -26,3 +26,6 @@ droidsight = "droidsight.cli:main"
 
 [tool.setuptools]
 packages = ["droidsight"]
+
+[tool.setuptools.package-data]
+droidsight = ["bin/*.apk"]

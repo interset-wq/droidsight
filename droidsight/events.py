@@ -132,6 +132,24 @@ def format_feedback(events: Iterable[UiEvent], *, watch_ms: int = 0) -> str:
     return "\n".join(lines)
 
 
+def events_from_records(records: Iterable[dict]) -> list[UiEvent]:
+    events: list[UiEvent] = []
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        events.append(
+            UiEvent(
+                event_type=str(item.get("type", "")),
+                package=str(item.get("package", "")),
+                class_name=str(item.get("class", "")),
+                text=str(item.get("text", "")),
+                desc=str(item.get("desc", "")),
+                timestamp_ms=int(item.get("timestamp_ms", 0) or 0),
+            )
+        )
+    return events
+
+
 class EventWatcher:
     """Runs `adb shell uiautomator events` and collects parsed events."""
 
@@ -213,10 +231,25 @@ class FeedbackSession:
 
     def __init__(self, adb: Adb, watch_ms: int) -> None:
         self.watch_ms = max(0, watch_ms)
-        self.watcher = EventWatcher(adb) if self.watch_ms > 0 else None
+        self.companion = getattr(adb, "companion", None)
+        self.watcher = (
+            EventWatcher(adb)
+            if self.watch_ms > 0 and self.companion is None
+            else None
+        )
         self.available = False
+        self.cursor = 0
 
     def begin(self) -> None:
+        if self.watch_ms <= 0:
+            return
+        if self.companion is not None:
+            try:
+                self.cursor = self.companion.peek_cursor()
+                self.available = True
+                return
+            except Exception:  # noqa: BLE001 - fall back to device event process
+                self.available = False
         if self.watcher is not None:
             self.available = self.watcher.start()
             if self.available:
@@ -227,11 +260,18 @@ class FeedbackSession:
             self.watcher.stop()
 
     def finish(self) -> list[UiEvent]:
+        if self.watch_ms <= 0:
+            return []
+        if self.companion is not None and self.available:
+            try:
+                records = self.companion.events_since(self.cursor, self.watch_ms)
+                return events_from_records(records)
+            except Exception:  # noqa: BLE001
+                return []
         if self.watcher is None:
             return []
         if not self.available:
             self.watcher.stop()
             return []
-        if self.watch_ms > 0:
-            time.sleep(self.watch_ms / 1000.0)
+        time.sleep(self.watch_ms / 1000.0)
         return self.watcher.stop()

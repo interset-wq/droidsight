@@ -5,7 +5,9 @@ Text-first Android UI inspection and control for AI agents.
 Most Android agents currently work from `adb` screenshots. Vision models often
 miss small controls, wrong hit targets and scroll feedback bugs, and pixel
 coordinates are fragile. `droidsight` turns the live device into compact,
-deterministic text instead:
+deterministic text instead — with an optional tiny on-device accessibility
+agent that makes snapshots/actions **~10x faster** and captures transient
+toasts reliably:
 
 - accessibility tree (`uiautomator`) as a numbered, selector-friendly list;
 - optional **OCR fallback** when an app exposes little or no accessibility text
@@ -48,10 +50,17 @@ need network mocks or database internals in an app you own.
 Requirements:
 
 - Python 3.9+, `adb` on `PATH` (or `ADB=/path/to/adb`)
+- optional (recommended): the bundled Android 8+ accessibility agent (~35KB,
+  no runtime permissions, no internet permission) for fast snapshots, direct
+  accessibility clicks, Unicode input, gestures and buffered toast events
 - optional: `tesseract` with `chi_sim+eng` language data for OCR fallback
 - optional: `Pillow` for annotated screenshots and pixel-based contrast/palette audit
 
 ```bash
+# One-time setup per device: installs the bundled APK and enables its
+# accessibility service, then verifies the loopback bridge.
+python3 -m droidsight agent install
+
 python3 -m droidsight doctor
 python3 -m droidsight state
 python3 -m droidsight snapshot
@@ -152,12 +161,47 @@ ocr:
   fail with the candidate list and `--index N` hint instead of guessing.
 - Long text is truncated to 180 chars unless `--full-text` is passed.
 
+### Fast accessibility agent (recommended)
+
+Without the agent, `droidsight` works using `adb shell uiautomator dump` (~2s
+per snapshot) and `input` commands. After `droidsight agent install` it
+automatically switches (`--engine auto`) to the bundled accessibility service:
+
+- **fast snapshots**: persistent `AccessibilityService` tree over a loopback
+  `localabstract:droidsight` socket forwarded by `adb` (~0.3s CLI including adb
+  forward/startup vs ~2.8s with uiautomator); same nodes for native, Compose,
+  Flutter, WebView
+- **reliable actions**: tries `ACTION_CLICK` / `ACTION_LONG_CLICK` on the
+  matched accessibility node first, falls back to `dispatchGesture` at its
+  center; scrolling/swipes use accessibility gestures
+- **Unicode input**: `input` uses `ACTION_SET_TEXT` on the focused editable
+  node (works for Chinese, emoji, etc., unlike `adb input text`)
+- **buffered events**: the service keeps a ring buffer of window/toast/text/
+  announcement events, so `tap --watch-ms` returns events that happened after
+  the tap even if the toast vanished before the request finished
+- **no network permissions**: the APK only opens a Linux abstract local socket;
+  all traffic stays inside the `adb forward` tunnel. Disable/uninstall with
+  `droidsight agent disable` / `droidsight agent uninstall`.
+
+If the agent is unavailable, every command transparently falls back to the
+pure-adb engine. Force either path with `--engine adb` / `--engine agent`
+(global option, or `DROIDSIGHT_ENGINE=...`), and check status with
+`droidsight agent status`.
+
+```
+$ python3 -m droidsight snapshot
+screen: com.example.app/.MainActivity · 1080x2388 · 480dpi · rot=0 · nodes=24
+...
+```
+
+### Action feedback and transient messages
 ### Action feedback and transient messages
 
 A common failure mode is submitting a form, seeing no change, and assuming the
 tap missed — while a validation toast appeared and disappeared before the next
-screenshot. `droidsight` keeps `adb shell uiautomator events` running around
-actions:
+screenshot. `droidsight` keeps an event watcher active around actions (the
+agent buffers events on-device; pure-adb mode runs `adb shell uiautomator
+events`), so short-lived messages are still reported:
 
 ```text
 tapped [e12] Button text="Login" center=(540,1710) bounds=[120,1650,960,1770] click
@@ -168,6 +212,9 @@ feedback: 2 event(s)
 
 - `--watch-ms` controls the post-action capture window (default 1500ms;
   `0` disables it). Use a longer window for slow network submissions.
+- With the accessibility agent, toast detection still works if the toast came
+  and went while the HTTP action was in flight, because events are ring-buffered
+  on device.
 - `--verify` additionally captures a fresh snapshot after the action and prints
   `snapshot --diff` against the cached pre-action screen.
 - `events --seconds N [--grep TEXT]` listens manually for transient toasts,
@@ -234,7 +281,8 @@ dependencies; only the standard library is used.
 | `launch [PACKAGE] [--deeplink URI]` | Launch app or open a URI |
 | `stop [PACKAGE]` | Force-stop app |
 | `screenshot [-o FILE] [--annotate]` | Raw or annotated screenshot fallback |
-| `doctor` | Check adb, device, tesseract and Pillow |
+| `agent install\|status\|disable\|uninstall` | Manage the optional on-device accessibility agent |
+| `doctor` | Check adb, device, agent, tesseract and Pillow |
 
 Selectors: positional `QUERY` searches text/desc/id/class, plus explicit
 `--text`, `--desc`, `--id`, `--class`. `--ref eN` resolves from the last cached
@@ -255,8 +303,10 @@ snapshot. Snapshots are cached at `~/.cache/droidsight` (override with
 
 ## Limitations and roadmap
 
-- `adb input text` is reliable for printable ASCII; non-ASCII text needs an
-  IME helper (e.g. ADBKeyboard) or clipboard bridge.
+- Without the accessibility agent, `adb input text` is reliable only for
+  printable ASCII; the agent's `ACTION_SET_TEXT` path supports Unicode.
+- `uiautomator dump` takes ~2s per call without the agent; with the agent,
+  snapshots are fast (~0.3s including CLI forwarding).
 - OCR merges text lines; it cannot recover individual clickable controls if the
   app exposes no accessibility tree at all. Coordinates/ref-less taps remain
   available for those cases.
@@ -273,3 +323,12 @@ snapshot. Snapshots are cached at `~/.cache/droidsight` (override with
 python3 -m unittest discover -s tests -v
 python3 -m py_compile droidsight/*.py
 ```
+
+Rebuild the bundled accessibility agent APK (requires Android SDK + JDK 17):
+
+```bash
+cd android && ./gradlew :agent:assembleDebug --offline
+cp agent/build/outputs/apk/debug/agent-debug.apk ../droidsight/bin/droidsight-agent.apk
+```
+
+The Android source lives in [`android/agent`](android/agent).

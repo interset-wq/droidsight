@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">droidsight agent</string>
+    <string name="service_label">droidsight UI agent</string>
+    <string name="accessibility_description">Local loopback debugging bridge used by droidsight to inspect UI structure, perform accessibility actions and capture transient notifications. No network access.</string>
+</resources>
