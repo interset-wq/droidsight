@@ -17,6 +17,7 @@ _CATEGORY = {
     "TYPE_WINDOW_STATE_CHANGED": "window",
     "TYPE_VIEW_TEXT_CHANGED": "text",
     "TYPE_WINDOW_CONTENT_CHANGED": "content",
+    "TYPE_ANNOUNCEMENT": "announcement",
 }
 
 
@@ -101,7 +102,7 @@ def meaningful_events(events: Iterable[UiEvent], *, limit: int = 20) -> list[UiE
             continue
         if event.category == "window" and not (event.label or event.class_name):
             continue
-        if event.category in {"text", "content"} and not event.label:
+        if event.category in {"text", "content", "announcement"} and not event.label:
             continue
         key = (event.event_type, event.label, event.class_name)
         if key in seen:

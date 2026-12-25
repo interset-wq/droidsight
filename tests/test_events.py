@@ -75,6 +75,18 @@ class EventParsingTest(unittest.TestCase):
         self.assertIn('[toast] "Login failed: invalid token" (Toast)', text)
         self.assertIn('[window] "Login" (LoginActivity)', text)
 
+    def test_announcement_events_are_meaningful(self):
+        line = (
+            "12-25 17:02:04.182 EventType: TYPE_ANNOUNCEMENT; EventTime: 11342473; "
+            "PackageName: com.example.app; MovementGranularity: 0; Action: 0; "
+            "ContentChangeTypes: []; WindowChangeTypes: [] [ ClassName: null; "
+            "Text: [Saved successfully]; ContentDescription: null ]; recordCount: 0"
+        )
+        event = parse_event_line(line)
+        self.assertEqual(event.category, "announcement")
+        self.assertEqual(event.label, "Saved successfully")
+        self.assertEqual(len(meaningful_events([event])), 1)
+
     def test_format_feedback_empty(self):
         self.assertEqual(
             format_feedback([]),
