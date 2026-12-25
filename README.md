@@ -13,6 +13,10 @@ deterministic text instead:
 - deterministic actions by text/desc/id/class/ref instead of guessed pixels;
 - `wait` for appear/disappear, semantic `diff` between snapshots, per-app
   compact logs, and annotated screenshots as a last-resort visual fallback;
+- a layout/design `audit` that turns the current screen into dp sizes,
+  touch-target checks, overlap/clipping warnings, estimated contrast and a
+  dominant color palette — the black-box closest thing to a Chrome-style
+  computed-layout review for native, Compose, Flutter and WebView screens;
 - a stdlib-only CLI **and** built-in MCP stdio server.
 
 It works on any installed app over plain `adb`, without root, without adding a
@@ -42,7 +46,7 @@ Requirements:
 
 - Python 3.9+, `adb` on `PATH` (or `ADB=/path/to/adb`)
 - optional: `tesseract` with `chi_sim+eng` language data for OCR fallback
-- optional: `Pillow` for annotated screenshots
+- optional: `Pillow` for annotated screenshots and pixel-based contrast/palette audit
 
 ```bash
 python3 -m droidsight doctor
@@ -85,10 +89,40 @@ droidsight wait --text 'Welcome' --timeout-ms 8000
 # 5. Verify what changed on screen
 droidsight snapshot --diff
 
-# 6. On failure, compact foreground-app logs / crash buffer
+# 6. Design/layout feedback loop (dp box metrics, contrast, palette, targets)
+droidsight audit
+droidsight audit --json
+droidsight snapshot --dp
+
+# 7. On failure, compact foreground-app logs / crash buffer
 droidsight logs --lines 60 --level W
 droidsight logs --crash --lines 40
 ```
+
+### Layout/design audit
+
+`droidsight audit` is meant to give an agent a compact, app-agnostic perception
+of how the screen is actually laid out, even when the UI is rendered by native
+Views, Compose, Flutter or a custom canvas:
+
+```text
+screen: com.example.app/.MainActivity · 1080x2388px (360x796dp @ 480dpi, 3.00x)
+elements: 25 · interactive=2 · text=21
+palette: #ffffff 82% · #f6f8fa 6% · #252a30 5% · #eef1f1 4%
+left_edges_dp: 43dp×6 · 30dp×4 · 16dp×2
+issues: 2
+  [warn] touch-target [e24] View 'Title' 61x8dp (min 48dp)
+  [warn] contrast [e5] 'Muted hint' contrast ~3.1:1 (fg #979ea5 on bg #ffffff, need 4.5:1)
+```
+
+Heuristics are deliberately conservative:
+
+- touch targets use Android's 48dp guideline;
+- contrast skips crops whose background is busy/gradient (less than 45% one
+  color), so estimates are not reported on photos/illustrations;
+- overlap ignores ancestor/descendant containment;
+- values marked `~` are estimates from quantized screenshot pixels, not
+  framework style introspection.
 
 ### Snapshot output
 
@@ -141,7 +175,7 @@ or in `mcp.json`:
 }
 ```
 
-The stdio server exposes `android_state`, `android_snapshot`, `android_find`,
+The stdio server exposes `android_state`, `android_snapshot`, `android_find`, `android_audit`,
 `android_tap`, `android_input`, `android_key`, `android_scroll`, `android_wait`,
 `android_logs`, `android_launch` and `android_stop`. It has no Python
 dependencies; only the standard library is used.
@@ -151,8 +185,9 @@ dependencies; only the standard library is used.
 | Command | Purpose |
 | --- | --- |
 | `state [--json]` | Foreground package/activity, screen size, IME visibility, device info |
-| `snapshot [--diff] [--json] [--ocr auto\|always\|never] [--full-text]` | Compact text UI tree with refs |
-| `find [QUERY] [--text\|--desc\|--id\|--class] [--json]` | Search elements without tapping |
+| `snapshot [--diff] [--json] [--ocr auto\|always\|never] [--full-text] [--dp]` | Compact text UI tree with refs |
+| `find [QUERY] [--text\|--desc\|--id\|--class] [--json] [--dp]` | Search elements without tapping |
+| `audit [--json] [--min-touch-dp N] [--min-contrast N]` | Layout/design heuristic audit with dp metrics |
 | `tap [QUERY] [selectors] [--ref eN] [--index N] [--x X --y Y] [--long]` | Tap/resolved target |
 | `input TEXT [--enter]` | Type printable ASCII into focused field |
 | `key back\|home\|enter\|...` | Send Android key event |
@@ -193,7 +228,8 @@ snapshot. Snapshots are cached at `~/.cache/droidsight` (override with
   for the black-box tool; those can be separate adapters/providers.
 - Future ideas: UIAutomator2/atx-agent provider, accessibility-service
   companion APK for full tree without uiautomator restart, screenshot grid/crop
-  helpers, deterministic scenario recorder, and an optional local intent hint.
+  helpers, deterministic scenario recorder, opt-in Flutter VM-service style
+  inspection, and an optional local intent hint.
 
 ## Development
 

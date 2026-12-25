@@ -28,6 +28,7 @@ from .actions import (
     tap,
 )
 from .adb import Adb, AdbError
+from .analyze import audit_snapshot
 from .cache import cache_dir, load_last_snapshot, save_last_snapshot
 from .device import (
     SnapshotError,
@@ -66,12 +67,19 @@ def _add_selector_opts(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--class", dest="class_name", help="match view class")
 
 
-def _capture(args: argparse.Namespace, adb: Adb, *, ocr: str | None = None) -> Snapshot:
+def _capture(
+    args: argparse.Namespace,
+    adb: Adb,
+    *,
+    ocr: str | None = None,
+    screenshot: bytes | None = None,
+) -> Snapshot:
     return capture_snapshot(
         adb,
         ocr_mode=ocr or getattr(args, "ocr", "auto"),
         ocr_lang=getattr(args, "ocr_lang", "chi_sim+eng"),
         ocr_psm=getattr(args, "ocr_psm", 3),
+        screenshot=screenshot,
     )
 
 
@@ -80,12 +88,14 @@ def _print_snapshot_text(
     *,
     full_text: bool = False,
     include_bounds: bool = True,
+    show_dp: bool = False,
 ) -> None:
     print(
         format_snapshot(
             snapshot,
             full_text=full_text,
             include_bounds=include_bounds,
+            show_dp=show_dp,
         )
     )
 
@@ -113,6 +123,7 @@ def cmd_snapshot(args: argparse.Namespace, adb: Adb) -> int:
         snapshot,
         full_text=args.full_text,
         include_bounds=not args.no_bounds,
+        show_dp=bool(getattr(args, "dp", False)),
     )
     if args.diff:
         if previous is None:
@@ -165,9 +176,27 @@ def cmd_find(args: argparse.Namespace, adb: Adb) -> int:
             f"{snapshot.screen_width}x{snapshot.screen_height}"
         )
         print(header)
+        density = snapshot.density_dpi if getattr(args, "dp", False) else 0
         for node in matches:
-            print(format_node(node, full_text=args.full_text))
+            print(format_node(node, full_text=args.full_text, density_dpi=density))
     return 0 if matches else 1
+
+
+def cmd_audit(args: argparse.Namespace, adb: Adb) -> int:
+    png = adb.screencap()
+    snapshot = _capture(args, adb, screenshot=png)
+    report = audit_snapshot(
+        snapshot,
+        png,
+        min_touch_dp=args.min_touch_dp,
+        min_contrast=args.min_contrast,
+        large_text_contrast=args.large_text_contrast,
+    )
+    if args.json:
+        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(report.to_text())
+    return 0
 
 
 def cmd_tap(args: argparse.Namespace, adb: Adb) -> int:
@@ -517,6 +546,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--full-text", action="store_true", help="do not truncate long text")
     p.add_argument("--no-bounds", action="store_true", help="omit bounds column")
     p.add_argument("--diff", action="store_true", help="show semantic diff vs previous snapshot")
+    p.add_argument("--dp", action="store_true", help="append element size in dp")
     p.set_defaults(func=cmd_snapshot)
 
     p = sub.add_parser("find", help="find matching elements without tapping")
@@ -524,7 +554,19 @@ def build_parser() -> argparse.ArgumentParser:
     _add_selector_opts(p)
     p.add_argument("--json", action="store_true")
     p.add_argument("--full-text", action="store_true")
+    p.add_argument("--dp", action="store_true", help="append element size in dp")
     p.set_defaults(func=cmd_find)
+
+    p = sub.add_parser(
+        "audit",
+        help="layout/design heuristic audit (touch targets, overlap, contrast, margins)",
+    )
+    _add_snapshot_opts(p)
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--min-touch-dp", type=float, default=48.0)
+    p.add_argument("--min-contrast", type=float, default=4.5)
+    p.add_argument("--large-contrast", dest="large_text_contrast", type=float, default=3.0)
+    p.set_defaults(func=cmd_audit)
 
     p = sub.add_parser("tap", help="tap an element or coordinates")
     _add_snapshot_opts(p)

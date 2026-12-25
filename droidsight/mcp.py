@@ -12,6 +12,7 @@ from typing import Any, Callable
 from . import __version__
 from .adb import Adb
 from .cli import (
+    cmd_audit,
     cmd_find,
     cmd_input,
     cmd_key,
@@ -63,6 +64,25 @@ TOOLS: list[dict[str, Any]] = [
                 "class": {"type": "string"},
                 "ocr": {"type": "string", "enum": ["auto", "always", "never"], "default": "auto"},
                 "full_text": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_audit",
+        "description": (
+            "Heuristic layout/design audit of the current screen: dp sizes, touch "
+            "targets below 48dp, partial overlaps, clipping, estimated text contrast "
+            "from screenshot pixels, dominant palette and common left edges."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ocr": {"type": "string", "enum": ["auto", "always", "never"], "default": "auto"},
+                "ocr_lang": {"type": "string", "default": "chi_sim+eng"},
+                "min_touch_dp": {"type": "number", "default": 48.0},
+                "min_contrast": {"type": "number", "default": 4.5},
+                "large_contrast": {"type": "number", "default": 3.0},
             },
             "additionalProperties": False,
         },
@@ -248,6 +268,20 @@ def _call_tool(adb: Adb, name: str, args: dict[str, Any]) -> dict[str, Any]:
             full_text=bool(args.get("full_text", False)),
         )
         return _run(cmd_find, args_ns, adb)
+    if name == "android_audit":
+        return _run(
+            cmd_audit,
+            _ns(
+                ocr=ocr,
+                ocr_lang=ocr_lang,
+                ocr_psm=3,
+                json=False,
+                min_touch_dp=float(args.get("min_touch_dp", 48.0)),
+                min_contrast=float(args.get("min_contrast", 4.5)),
+                large_text_contrast=float(args.get("large_contrast", 3.0)),
+            ),
+            adb,
+        )
     if name == "android_tap":
         return _run(
             cmd_tap,

@@ -19,7 +19,7 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-annotate = ["Pillow>=9"]
+vision = ["Pillow>=9"]
 
 [project.scripts]
 droidsight = "droidsight.cli:main"

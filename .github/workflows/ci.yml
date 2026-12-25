@@ -13,6 +13,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Install optional vision dependency
+        run: python -m pip install pillow
       - name: Compile
         run: python -m py_compile droidsight/*.py
       - name: Unit tests

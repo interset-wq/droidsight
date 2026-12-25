@@ -39,6 +39,7 @@ class McpTest(unittest.TestCase):
         names = {tool["name"] for tool in tools}
         self.assertIn("android_snapshot", names)
         self.assertIn("android_tap", names)
+        self.assertIn("android_audit", names)
         self.assertIn("android_wait", names)
         self.assertEqual(by_id[3]["result"], {})
 

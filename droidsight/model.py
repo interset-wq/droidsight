@@ -163,6 +163,7 @@ class Snapshot:
     screen_width: int = 0
     screen_height: int = 0
     rotation: int = 0
+    density_dpi: int = 0
     nodes: list[UiNode] = field(default_factory=list)
     captured_at: str = ""
     ocr_used: bool = False
@@ -181,6 +182,7 @@ class Snapshot:
             "screen_width": self.screen_width,
             "screen_height": self.screen_height,
             "rotation": self.rotation,
+            "density_dpi": self.density_dpi,
             "captured_at": self.captured_at,
             "ocr_used": self.ocr_used,
             "nodes": [n.to_dict() for n in self.nodes],
@@ -195,6 +197,7 @@ class Snapshot:
             screen_width=int(data.get("screen_width", 0)),
             screen_height=int(data.get("screen_height", 0)),
             rotation=int(data.get("rotation", 0)),
+            density_dpi=int(data.get("density_dpi", 0)),
             captured_at=str(data.get("captured_at", "")),
             ocr_used=bool(data.get("ocr_used", False)),
             nodes=[UiNode.from_dict(n) for n in data.get("nodes", [])],

@@ -138,7 +138,12 @@ def _quote(text: str, full_text: bool) -> str:
     return json.dumps(text, ensure_ascii=False)
 
 
-def format_node(node: UiNode, *, full_text: bool = False) -> str:
+def format_node(
+    node: UiNode,
+    *,
+    full_text: bool = False,
+    density_dpi: int = 0,
+) -> str:
     parts = [f"[{node.ref}]"]
     if node.source == "ocr":
         parts.append("OCR")
@@ -153,6 +158,11 @@ def format_node(node: UiNode, *, full_text: bool = False) -> str:
     cx, cy = node.bounds.center
     parts.append(f"center=({cx},{cy})")
     parts.append(f"bounds={node.bounds.format()}")
+    if density_dpi > 0:
+        scale = density_dpi / 160.0
+        dw = node.bounds.width / scale
+        dh = node.bounds.height / scale
+        parts.append(f"dp={dw:.0f}x{dh:.0f}")
     if node.source == "ocr" and node.confidence is not None:
         parts.append(f"conf={node.confidence:.0f}")
     flags = node.flags
@@ -166,22 +176,25 @@ def format_snapshot(
     *,
     full_text: bool = False,
     include_bounds: bool = True,
+    show_dp: bool = False,
 ) -> str:
     package_activity = snapshot.package or "?"
     if snapshot.activity:
         package_activity = f"{package_activity}/{snapshot.activity}"
+    density = f" · {snapshot.density_dpi}dpi" if snapshot.density_dpi > 0 else ""
     header = (
         f"screen: {package_activity} · "
-        f"{snapshot.screen_width}x{snapshot.screen_height} · "
+        f"{snapshot.screen_width}x{snapshot.screen_height}{density} · "
         f"rot={snapshot.rotation} · nodes={len(snapshot.nodes)}"
     )
+    density_arg = snapshot.density_dpi if show_dp else 0
     lines = [header]
     a11y = snapshot.a11y_nodes()
     ocr = snapshot.ocr_nodes()
     if a11y:
         lines.append("a11y:")
         for node in a11y:
-            line = format_node(node, full_text=full_text)
+            line = format_node(node, full_text=full_text, density_dpi=density_arg)
             if not include_bounds:
                 line = line.replace(f" bounds={node.bounds.format()}", "")
             indent = "  " * min(node.depth, 3)
@@ -189,7 +202,7 @@ def format_snapshot(
     if ocr:
         lines.append("ocr:")
         for node in ocr:
-            line = format_node(node, full_text=full_text)
+            line = format_node(node, full_text=full_text, density_dpi=density_arg)
             if not include_bounds:
                 line = line.replace(f" bounds={node.bounds.format()}", "")
             lines.append(f"  {line}")

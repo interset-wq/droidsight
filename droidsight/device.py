@@ -69,6 +69,13 @@ def _parse_wm_density(output: str) -> str:
     return match.group(1) if match else ""
 
 
+def screen_density_dpi(adb: Adb) -> int:
+    try:
+        return int(_parse_wm_density(adb.shell_text("wm density")) or 0)
+    except (AdbError, ValueError):
+        return 0
+
+
 def _parse_focus(window_dump: str) -> tuple[str, str, str]:
     focus_line = ""
     package = ""
@@ -182,6 +189,7 @@ def capture_snapshot(
     ocr_lang: str = "chi_sim+eng",
     ocr_psm: int = 3,
     min_confidence: float = 35.0,
+    screenshot: bytes | None = None,
 ) -> Snapshot:
     if ocr_mode not in {"auto", "always", "never"}:
         raise ValueError("ocr_mode must be auto, always or never")
@@ -197,16 +205,17 @@ def capture_snapshot(
     auto_ocr = label_chars < 20 or (has_webview and len(labeled) < 5)
     want_ocr = ocr_mode == "always" or (ocr_mode == "auto" and auto_ocr)
 
-    png: bytes | None = None
+    png: bytes | None = screenshot
     ocr_nodes: list[UiNode] = []
     ocr_used = False
     if want_ocr:
-        try:
-            png = adb.screencap()
-        except AdbError:
-            if ocr_mode == "always":
-                raise
-            png = None
+        if png is None:
+            try:
+                png = adb.screencap()
+            except AdbError:
+                if ocr_mode == "always":
+                    raise
+                png = None
         if png:
             try:
                 lines = ocr_png(
@@ -249,6 +258,7 @@ def capture_snapshot(
         screen_width=width,
         screen_height=height,
         rotation=parsed.rotation,
+        density_dpi=screen_density_dpi(adb),
         nodes=nodes,
         captured_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         ocr_used=ocr_used,
