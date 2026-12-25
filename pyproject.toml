@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "droidsight"
+version = "0.1.0"
+description = "Text-first Android UI inspection and control for agents"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+authors = [{name = "interset"}]
+keywords = ["android", "adb", "mcp", "agent", "uiautomator", "ocr"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Topic :: Software Development :: Testing",
+]
+dependencies = []
+
+[project.optional-dependencies]
+annotate = ["Pillow>=9"]
+
+[project.scripts]
+droidsight = "droidsight.cli:main"
+
+[tool.setuptools]
+packages = ["droidsight"]

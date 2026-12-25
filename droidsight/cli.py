@@ -1,0 +1,622 @@
+"""Command-line interface for droidsight."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+import io
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import time
+
+from . import __version__
+from .actions import (
+    SelectionError,
+    clear_app_logs,
+    input_text,
+    launch_app,
+    open_deeplink,
+    press_key,
+    resolve_launcher_activity,
+    resolve_node,
+    resolve_ref,
+    scroll_region,
+    swipe,
+    tap,
+)
+from .adb import Adb, AdbError
+from .cache import cache_dir, load_last_snapshot, save_last_snapshot
+from .device import (
+    SnapshotError,
+    capture_snapshot,
+    get_device_info,
+    get_foreground,
+    screen_size,
+)
+from .model import Snapshot
+from .ocr import OcrError
+from .ui import (
+    diff_snapshots,
+    find_matches,
+    format_diff,
+    format_node,
+    format_snapshot,
+)
+
+
+def _add_snapshot_opts(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--ocr",
+        choices=["auto", "always", "never"],
+        default="auto",
+        help="OCR fallback mode (default: auto when a11y labels are missing)",
+    )
+    parser.add_argument("--ocr-lang", default="chi_sim+eng", help="tesseract languages")
+    parser.add_argument("--ocr-psm", type=int, default=3, help="tesseract page segmentation mode")
+
+
+def _add_selector_opts(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("query", nargs="?", help="text/desc/id/class substring (exact wins)")
+    parser.add_argument("--text", help="match text field")
+    parser.add_argument("--desc", help="match content-description")
+    parser.add_argument("--id", dest="resource_id", help="match resource-id (full or suffix)")
+    parser.add_argument("--class", dest="class_name", help="match view class")
+
+
+def _capture(args: argparse.Namespace, adb: Adb, *, ocr: str | None = None) -> Snapshot:
+    return capture_snapshot(
+        adb,
+        ocr_mode=ocr or getattr(args, "ocr", "auto"),
+        ocr_lang=getattr(args, "ocr_lang", "chi_sim+eng"),
+        ocr_psm=getattr(args, "ocr_psm", 3),
+    )
+
+
+def _print_snapshot_text(
+    snapshot: Snapshot,
+    *,
+    full_text: bool = False,
+    include_bounds: bool = True,
+) -> None:
+    print(
+        format_snapshot(
+            snapshot,
+            full_text=full_text,
+            include_bounds=include_bounds,
+        )
+    )
+
+
+def cmd_state(args: argparse.Namespace, adb: Adb) -> int:
+    info = get_device_info(adb)
+    if args.json:
+        print(json.dumps(asdict(info), ensure_ascii=False, indent=2))
+    else:
+        print(info.to_text())
+    return 0
+
+
+def cmd_snapshot(args: argparse.Namespace, adb: Adb) -> int:
+    previous = load_last_snapshot(adb.serial) if args.diff else None
+    snapshot = _capture(args, adb)
+    save_last_snapshot(snapshot)
+    if args.json:
+        payload = snapshot.to_dict()
+        if args.diff and previous is not None:
+            payload["diff"] = diff_snapshots(previous, snapshot)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    _print_snapshot_text(
+        snapshot,
+        full_text=args.full_text,
+        include_bounds=not args.no_bounds,
+    )
+    if args.diff:
+        if previous is None:
+            print("diff: no previous snapshot cached")
+        else:
+            print(format_diff(diff_snapshots(previous, snapshot)))
+    return 0
+
+
+def cmd_find(args: argparse.Namespace, adb: Adb) -> int:
+    has_selector = any(
+        v is not None
+        for v in (args.query, args.text, args.desc, args.resource_id, args.class_name)
+    )
+    if not has_selector:
+        raise SelectionError(
+            "provide a query or at least one of --text/--desc/--id/--class"
+        )
+    snapshot = _capture(args, adb)
+    matches = find_matches(
+        snapshot,
+        query=args.query,
+        text=args.text,
+        desc=args.desc,
+        resource_id=args.resource_id,
+        class_name=args.class_name,
+    )
+    if not matches and args.ocr != "never":
+        snapshot = _capture(args, adb, ocr="always")
+        matches = find_matches(
+            snapshot,
+            query=args.query,
+            text=args.text,
+            desc=args.desc,
+            resource_id=args.resource_id,
+            class_name=args.class_name,
+        )
+    if args.json:
+        print(
+            json.dumps(
+                [n.to_dict() for n in matches],
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        header = (
+            f"matches={len(matches)} · "
+            f"{snapshot.package}/{snapshot.activity} · "
+            f"{snapshot.screen_width}x{snapshot.screen_height}"
+        )
+        print(header)
+        for node in matches:
+            print(format_node(node, full_text=args.full_text))
+    return 0 if matches else 1
+
+
+def cmd_tap(args: argparse.Namespace, adb: Adb) -> int:
+    if args.x is not None or args.y is not None:
+        if args.x is None or args.y is None:
+            raise SelectionError("--x and --y must be used together")
+        tap(adb, args.x, args.y, long=args.long, settle_ms=args.settle_ms)
+        print(f"tapped center=({args.x},{args.y})")
+        return 0
+    if args.ref:
+        node = resolve_ref(adb, args.ref)
+        cx, cy = node.bounds.center
+        tap(adb, cx, cy, long=args.long, settle_ms=args.settle_ms)
+        print(f"tapped {format_node(node)}")
+        return 0
+    has_selector = any(
+        v is not None
+        for v in (args.query, args.text, args.desc, args.resource_id, args.class_name)
+    )
+    if not has_selector:
+        raise SelectionError("specify a query, --ref, or --x/--y")
+    node, _ = resolve_node(
+        adb,
+        query=args.query,
+        text=args.text,
+        desc=args.desc,
+        resource_id=args.resource_id,
+        class_name=args.class_name,
+        index=args.index,
+        ocr_mode=args.ocr,
+        ocr_lang=args.ocr_lang,
+    )
+    cx, cy = node.bounds.center
+    tap(adb, cx, cy, long=args.long, settle_ms=args.settle_ms)
+    print(f"tapped {format_node(node)}")
+    return 0
+
+
+def cmd_input(args: argparse.Namespace, adb: Adb) -> int:
+    if args.text is None and not args.enter:
+        raise ValueError("provide text or --enter")
+    if args.text is not None:
+        input_text(adb, args.text, enter=args.enter)
+        print(f"input: {args.text!r}{' + enter' if args.enter else ''}")
+    else:
+        press_key(adb, "enter")
+        print("key: enter")
+    return 0
+
+
+def cmd_key(args: argparse.Namespace, adb: Adb) -> int:
+    press_key(adb, args.key)
+    print(f"key: {args.key}")
+    return 0
+
+
+def cmd_scroll(args: argparse.Namespace, adb: Adb) -> int:
+    has_selector = any(
+        v is not None
+        for v in (
+            args.query,
+            args.text,
+            args.desc,
+            args.resource_id,
+            args.class_name,
+            args.ref,
+        )
+    )
+    if args.ref:
+        node = resolve_ref(adb, args.ref)
+        bounds = (
+            node.bounds.left,
+            node.bounds.top,
+            node.bounds.right,
+            node.bounds.bottom,
+        )
+        label = format_node(node)
+    elif has_selector:
+        node, _ = resolve_node(
+            adb,
+            query=args.query,
+            text=args.text,
+            desc=args.desc,
+            resource_id=args.resource_id,
+            class_name=args.class_name,
+            index=args.index,
+            ocr_mode=args.ocr,
+            ocr_lang=args.ocr_lang,
+        )
+        bounds = (
+            node.bounds.left,
+            node.bounds.top,
+            node.bounds.right,
+            node.bounds.bottom,
+        )
+        label = format_node(node)
+    else:
+        width, height = screen_size(adb)
+        bounds = (0, 0, width, height)
+        label = f"screen {width}x{height}"
+    coords = scroll_region(
+        adb,
+        args.direction,
+        bounds,
+        fraction=args.fraction,
+        duration_ms=args.duration_ms,
+    )
+    print(f"scrolled {args.direction} on {label} swipe={coords}")
+    return 0
+
+
+def cmd_swipe(args: argparse.Namespace, adb: Adb) -> int:
+    swipe(adb, args.x1, args.y1, args.x2, args.y2, duration_ms=args.duration_ms)
+    print(f"swiped ({args.x1},{args.y1})->({args.x2},{args.y2})")
+    return 0
+
+
+def cmd_wait(args: argparse.Namespace, adb: Adb) -> int:
+    has_selector = any(
+        v is not None
+        for v in (args.query, args.text, args.desc, args.resource_id, args.class_name)
+    )
+    if not has_selector:
+        raise SelectionError(
+            "provide a query or at least one of --text/--desc/--id/--class"
+        )
+    start = time.monotonic()
+    deadline = start + args.timeout_ms / 1000.0
+    last_snapshot: Snapshot | None = None
+    while True:
+        snapshot = _capture(args, adb)
+        last_snapshot = snapshot
+        matches = find_matches(
+            snapshot,
+            query=args.query,
+            text=args.text,
+            desc=args.desc,
+            resource_id=args.resource_id,
+            class_name=args.class_name,
+        )
+        if matches and not args.gone:
+            elapsed = (time.monotonic() - start) * 1000
+            print(f"matched after {elapsed:.0f}ms: {format_node(matches[0])}")
+            return 0
+        if not matches and args.gone:
+            elapsed = (time.monotonic() - start) * 1000
+            print(f"gone after {elapsed:.0f}ms")
+            return 0
+        now = time.monotonic()
+        if now >= deadline:
+            state = "still present" if matches else "not found"
+            elapsed = (now - start) * 1000
+            screen = ""
+            if last_snapshot is not None:
+                screen = (
+                    f" on {last_snapshot.package}/{last_snapshot.activity}"
+                    f" ({len(last_snapshot.nodes)} nodes)"
+                )
+            print(
+                f"wait timed out after {elapsed:.0f}ms: target {state}{screen}",
+                file=os.sys.stderr,
+            )
+            return 1
+        time.sleep(max(0.05, args.interval_ms / 1000.0))
+
+
+def cmd_logs(args: argparse.Namespace, adb: Adb) -> int:
+    if args.clear:
+        clear_app_logs(adb)
+        print("logs cleared")
+        return 0
+    if args.crash:
+        command = f"logcat -b crash -d -v threadtime -t {args.lines}"
+    else:
+        package = args.package
+        if not package:
+            package, _ = get_foreground(adb)
+        pid = ""
+        if package:
+            try:
+                pid = adb.shell_text(f"pidof {package}").strip()
+            except AdbError:
+                pid = ""
+        level = args.level.upper()
+        level_spec = shlex.quote(f"*:{level}")
+        if pid and " " not in pid:
+            command = (
+                f"logcat -d -v threadtime -t {args.lines} --pid={pid} "
+                f"{level_spec}"
+            )
+        elif package:
+            command = (
+                f"logcat -d -v threadtime -t {args.lines} {level_spec} "
+                f"| grep -i {shlex.quote(package)}"
+            )
+        else:
+            command = f"logcat -d -v threadtime -t {args.lines} {level_spec}"
+    try:
+        output = adb.shell_text(command)
+    except AdbError:
+        # `--pid` is unavailable on some old Android versions.
+        command = f"logcat -d -v threadtime -t {args.lines}"
+        output = adb.shell_text(command)
+    lines = output.splitlines()
+    if args.grep:
+        needle = args.grep.lower()
+        lines = [line for line in lines if needle in line.lower()]
+    if args.lines > 0:
+        lines = lines[-args.lines :]
+    print("\n".join(lines) if lines else "(no matching log lines)")
+    return 0
+
+
+def cmd_launch(args: argparse.Namespace, adb: Adb) -> int:
+    if args.deeplink:
+        open_deeplink(adb, args.deeplink)
+        print(f"opened deeplink: {args.deeplink}")
+        return 0
+    package = args.package
+    if not package:
+        package, _ = get_foreground(adb)
+    if not package:
+        raise ValueError("provide a package name or --deeplink URI")
+    component = launch_app(adb, package)
+    print(f"launched {component}")
+    return 0
+
+
+def cmd_stop(args: argparse.Namespace, adb: Adb) -> int:
+    package = args.package
+    if not package:
+        package, _ = get_foreground(adb)
+    if not package:
+        raise ValueError("provide a package name")
+    adb.shell(f"am force-stop {package}")
+    print(f"stopped {package}")
+    return 0
+
+
+def _annotate_screenshot(png: bytes, snapshot: Snapshot) -> bytes:
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError as exc:
+        raise RuntimeError(
+            "annotated screenshots require Pillow (`pip install pillow`)"
+        ) from exc
+    image = Image.open(io.BytesIO(png)).convert("RGB")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default()
+    for node in snapshot.nodes:
+        b = node.bounds
+        if node.source == "ocr":
+            color = (255, 140, 0)
+        elif node.clickable or node.editable:
+            color = (0, 160, 255)
+        else:
+            color = (40, 200, 90)
+        draw.rectangle([b.left, b.top, b.right, b.bottom], outline=color, width=3)
+        tag = node.ref
+        text_box = draw.textbbox((0, 0), tag, font=font)
+        tw = text_box[2] - text_box[0]
+        th = text_box[3] - text_box[1]
+        tx = min(max(0, b.left), max(0, image.width - tw - 4))
+        ty = min(max(0, b.top - th - 4), max(0, image.height - th - 4))
+        draw.rectangle([tx, ty, tx + tw + 4, ty + th + 4], fill=color)
+        draw.text((tx + 2, ty + 2), tag, fill=(0, 0, 0), font=font)
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
+
+
+def cmd_screenshot(args: argparse.Namespace, adb: Adb) -> int:
+    output_path = Path(args.output) if args.output else None
+    if output_path is None:
+        folder = cache_dir() / "screenshots"
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        output_path = folder / f"{adb.serial}-{stamp}.png"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    png = adb.screencap()
+    output_path.write_bytes(png)
+    print(f"screenshot: {output_path}")
+    if args.annotate:
+        snapshot = _capture(args, adb)
+        annotated_path = output_path.with_name(
+            output_path.stem + ".annotated.png"
+        )
+        annotated_path.write_bytes(_annotate_screenshot(png, snapshot))
+        print(f"annotated: {annotated_path}")
+        print(
+            f"boxes: {len(snapshot.nodes)} · "
+            f"{snapshot.package}/{snapshot.activity} · "
+            f"{snapshot.screen_width}x{snapshot.screen_height}"
+        )
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace, adb: Adb) -> int:
+    problems = 0
+    print(f"droidsight {__version__}")
+    if shutil.which(adb.adb_path) or Path(adb.adb_path).exists():
+        print(f"adb: {adb.adb_path} ok")
+    else:
+        print(f"adb: {adb.adb_path} NOT FOUND")
+        problems += 1
+    try:
+        devices = adb.list_devices()
+        print(f"devices: {len(devices)}")
+        for serial, state, model in devices:
+            print(f"  {serial} {state} {model}".rstrip())
+    except AdbError as exc:
+        print(f"devices: error: {exc}")
+        problems += 1
+    if shutil.which("tesseract"):
+        print("tesseract: ok")
+    else:
+        print("tesseract: not installed (OCR fallback disabled)")
+    try:
+        import PIL  # type: ignore
+
+        print(f"pillow: ok ({PIL.__version__})")
+    except ImportError:
+        print("pillow: not installed (annotated screenshots disabled)")
+    return 1 if problems else 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="droidsight",
+        description=(
+            "Text-first Android UI inspection and control for agents. "
+            "Combines accessibility trees, OCR fallback, deterministic selectors, "
+            "wait/diff and logs."
+        ),
+    )
+    parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument("-s", "--serial", help="device serial (or ANDROID_SERIAL)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("state", help="show foreground app, activity and device info")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_state)
+
+    p = sub.add_parser("snapshot", help="dump current UI as a compact text tree")
+    _add_snapshot_opts(p)
+    p.add_argument("--json", action="store_true", help="emit JSON")
+    p.add_argument("--full-text", action="store_true", help="do not truncate long text")
+    p.add_argument("--no-bounds", action="store_true", help="omit bounds column")
+    p.add_argument("--diff", action="store_true", help="show semantic diff vs previous snapshot")
+    p.set_defaults(func=cmd_snapshot)
+
+    p = sub.add_parser("find", help="find matching elements without tapping")
+    _add_snapshot_opts(p)
+    _add_selector_opts(p)
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--full-text", action="store_true")
+    p.set_defaults(func=cmd_find)
+
+    p = sub.add_parser("tap", help="tap an element or coordinates")
+    _add_snapshot_opts(p)
+    _add_selector_opts(p)
+    p.add_argument("--ref", help="element ref from last snapshot (e.g. e12)")
+    p.add_argument("--index", type=int, help="0-based match index when ambiguous")
+    p.add_argument("--x", type=int)
+    p.add_argument("--y", type=int)
+    p.add_argument("--long", action="store_true", help="long press")
+    p.add_argument("--settle-ms", type=int, default=250)
+    p.set_defaults(func=cmd_tap)
+
+    p = sub.add_parser("input", help="type ASCII text into focused field")
+    p.add_argument("text", nargs="?")
+    p.add_argument("--enter", action="store_true", help="press enter after text")
+    p.set_defaults(func=cmd_input)
+
+    p = sub.add_parser("key", help="send an Android key event")
+    p.add_argument("key", help="name (back/home/enter/...) or numeric keycode")
+    p.set_defaults(func=cmd_key)
+
+    p = sub.add_parser("scroll", help="swipe to scroll a screen or element")
+    p.add_argument("direction", choices=["up", "down", "left", "right"])
+    _add_snapshot_opts(p)
+    _add_selector_opts(p)
+    p.add_argument("--ref", help="element ref from last snapshot")
+    p.add_argument("--index", type=int)
+    p.add_argument("--fraction", type=float, default=0.65)
+    p.add_argument("--duration-ms", type=int, default=300)
+    p.set_defaults(func=cmd_scroll)
+
+    p = sub.add_parser("swipe", help="raw coordinate swipe")
+    p.add_argument("x1", type=int)
+    p.add_argument("y1", type=int)
+    p.add_argument("x2", type=int)
+    p.add_argument("y2", type=int)
+    p.add_argument("--duration-ms", type=int, default=300)
+    p.set_defaults(func=cmd_swipe)
+
+    p = sub.add_parser("wait", help="wait until an element appears or disappears")
+    _add_snapshot_opts(p)
+    _add_selector_opts(p)
+    p.add_argument("--gone", action="store_true", help="wait for absence")
+    p.add_argument("--timeout-ms", type=int, default=10000)
+    p.add_argument("--interval-ms", type=int, default=500)
+    p.set_defaults(func=cmd_wait)
+
+    p = sub.add_parser("logs", help="read current app logcat or crash buffer")
+    p.add_argument("--lines", type=int, default=80)
+    p.add_argument("--level", default="V", help="logcat level V/D/I/W/E/F")
+    p.add_argument("--grep", help="filter lines by substring (case-insensitive)")
+    p.add_argument("--package", help="package to filter (default: foreground app)")
+    p.add_argument("--crash", action="store_true", help="read crash buffer")
+    p.add_argument("--clear", action="store_true", help="clear logcat and exit")
+    p.set_defaults(func=cmd_logs)
+
+    p = sub.add_parser("launch", help="launch app or open a deeplink")
+    p.add_argument("package", nargs="?")
+    p.add_argument("--deeplink", help="open an http/content/action URI")
+    p.set_defaults(func=cmd_launch)
+
+    p = sub.add_parser("stop", help="force-stop an app")
+    p.add_argument("package", nargs="?")
+    p.set_defaults(func=cmd_stop)
+
+    p = sub.add_parser("screenshot", help="save PNG screenshot (optional annotated boxes)")
+    _add_snapshot_opts(p)
+    p.add_argument("-o", "--output", help="output PNG path")
+    p.add_argument("--annotate", action="store_true", help="draw node boxes and refs")
+    p.set_defaults(func=cmd_screenshot)
+
+    p = sub.add_parser("doctor", help="check adb, device, OCR and Pillow availability")
+    p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("mcp", help="run MCP stdio server")
+    p.set_defaults(func=None)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    adb = Adb(serial=args.serial)
+    try:
+        if args.command == "mcp":
+            from .mcp import serve_mcp
+
+            serve_mcp(adb)
+            return 0
+        return args.func(args, adb)
+    except (AdbError, SnapshotError, SelectionError, OcrError, ValueError, RuntimeError) as exc:
+        if os.environ.get("DROIDSIGHT_DEBUG"):
+            raise
+        print(f"error: {exc}", file=os.sys.stderr)
+        return 1
