@@ -194,6 +194,31 @@ screen: com.example.app/.MainActivity · 1080x2388 · 480dpi · rot=0 · nodes=2
 ...
 ```
 
+### Ads, splash screens and automatic app jumps
+
+Domestic apps often show a splash/full-screen ad or silently jump to another
+app/store. Every snapshot now classifies the screen heuristically:
+
+```text
+screen: com.example.app/com.example.app.SplashActivity · ...
+insight: SPLASH_AD (high, score=10) · skip-control:[e3] '跳过 3' · countdown:[e3] '跳过 3' · ad-keywords=广告 · skip=e3
+```
+
+- detects skip/close-ad wording (`跳过`, `关闭广告`, `Skip`), countdowns,
+  ad keywords (`广告`, `立即下载`, `查看详情`, sponsored/install wording) and
+  known ad SDK ids/classes (`SplashAd`, `AdView`, `TTAd`, `Gdt`, `Pangle`, ...)
+- `droidsight skip` (MCP: `android_skip_ad`) finds the skip/close control and
+  taps it, then reports events and any foreground app change
+- snapshots compare the previous cached snapshot package and print
+  `warning: foreground app changed since last snapshot: com.a -> com.b` when an
+  app auto-jumps between commands
+- `tap`/`input`/`key` action feedback prints
+  `ALERT: foreground app changed: ... (possible ad/auto-jump)` whenever action
+  events land in a different package
+- explicit `droidsight launch` / `stop` clears the snapshot baseline so the
+  warning is reserved for unexpected switches
+
+### Action feedback and transient messages
 ### Action feedback and transient messages
 ### Action feedback and transient messages
 
@@ -279,7 +304,7 @@ or in `mcp.json`:
 ```
 
 The stdio server exposes `android_state`, `android_snapshot`, `android_find`, `android_audit`,
-`android_tap`, `android_input`, `android_key`, `android_scroll`, `android_wait`,
+`android_skip_ad`, `android_tap`, `android_input`, `android_key`, `android_scroll`, `android_wait`,
 `android_logs`, `android_launch` and `android_stop`. It has no Python
 dependencies; only the standard library is used.
 
@@ -295,6 +320,7 @@ dependencies; only the standard library is used.
 | `input TEXT [--enter] [--watch-ms N] [--verify]` | Type printable ASCII into focused field |
 | `key back\|home\|enter\|...` [--watch-ms N] [--verify] | Send Android key event |
 | `events [--seconds N] [--grep TEXT] [--json]` | Listen for transient accessibility events |
+| `skip [--watch-ms N] [--verify]` | Detect and dismiss ad/splash skip or close control |
 | `scroll up\|down\|left\|right [selectors\|--ref] [--fraction F]` | Scroll screen or element |
 | `swipe x1 y1 x2 y2 [--duration-ms N]` | Raw swipe |
 | `wait [selectors] [--gone] [--timeout-ms N]` | Poll until target appears/disappears |

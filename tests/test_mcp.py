@@ -41,6 +41,7 @@ class McpTest(unittest.TestCase):
         self.assertIn("android_tap", names)
         self.assertIn("android_audit", names)
         self.assertIn("android_events", names)
+        self.assertIn("android_skip_ad", names)
         self.assertIn("android_wait", names)
         self.assertEqual(by_id[3]["result"], {})
 

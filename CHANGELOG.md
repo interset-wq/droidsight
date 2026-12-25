@@ -30,4 +30,10 @@
   containers, expose tooltip/hint/state/error semantics from the accessibility
   agent, derive readable hints from camelCase resource ids (searchable and
   displayed as `inferred=...`), and drop generic unlabeled icon children.
+- Ad/splash detection and auto-jump awareness: screen insights classify
+  skip/countdown/ad-keyword/SDK-id patterns as `ad`/`splash_ad`; new `skip`
+  command (MCP `android_skip_ad`) dismisses controls; snapshots warn when the
+  foreground package changed since the last snapshot; action feedback alerts
+  when events land in another package; explicit launch/stop resets the snapshot
+  baseline.
 

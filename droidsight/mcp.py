@@ -20,6 +20,7 @@ from .cli import (
     cmd_launch,
     cmd_logs,
     cmd_scroll,
+    cmd_skip,
     cmd_snapshot,
     cmd_state,
     cmd_stop,
@@ -139,6 +140,22 @@ TOOLS: list[dict[str, Any]] = [
                 "ocr": {"type": "string", "enum": ["auto", "always", "never"], "default": "auto"},
             },
             "required": ["key"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_skip_ad",
+        "description": (
+            "Detect an in-app ad/splash screen and tap its skip/close control, then "
+            "report transient events and foreground app changes (auto-jump alert)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "watch_ms": {"type": "integer", "default": 1200},
+                "verify": {"type": "boolean", "default": False},
+                "ocr": {"type": "string", "enum": ["auto", "always", "never"], "default": "auto"},
+            },
             "additionalProperties": False,
         },
     },
@@ -361,6 +378,18 @@ def _call_tool(adb: Adb, name: str, args: dict[str, Any]) -> dict[str, Any]:
             ),
             adb,
         )
+    if name == "android_skip_ad":
+        return _run(
+            cmd_skip,
+            _ns(
+                ocr=ocr,
+                ocr_lang=ocr_lang,
+                ocr_psm=3,
+                watch_ms=int(args.get("watch_ms", 1200)),
+                verify=bool(args.get("verify", False)),
+            ),
+            adb,
+        )
     if name == "android_events":
         return _run(
             cmd_events,
@@ -374,6 +403,7 @@ def _call_tool(adb: Adb, name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "android_scroll":
         return _run(
             cmd_scroll,
+    cmd_skip,
             _ns(
                 ocr=ocr,
                 ocr_lang=ocr_lang,

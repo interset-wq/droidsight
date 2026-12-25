@@ -29,7 +29,8 @@ from .actions import (
 )
 from .adb import Adb, AdbError
 from .analyze import audit_snapshot
-from .cache import cache_dir, load_last_snapshot, save_last_snapshot
+from .ads import classify_screen, find_dismiss_targets
+from .cache import clear_last_snapshot, cache_dir, load_last_snapshot, save_last_snapshot
 from .events import (
     EventWatcher,
     FeedbackSession,
@@ -133,6 +134,16 @@ def _do_action(
             print("feedback: event watcher unavailable")
         else:
             print(format_feedback(events))
+    if (
+        session.before_package
+        and session.after_package
+        and session.before_package != session.after_package
+    ):
+        print(
+            "ALERT: foreground app changed: "
+            f"{session.before_package} -> {session.after_package} "
+            "(possible ad/auto-jump)"
+        )
     if getattr(args, "verify", False):
         _verify_after_action(args, adb)
     return 0
@@ -165,21 +176,45 @@ def cmd_state(args: argparse.Namespace, adb: Adb) -> int:
 
 
 def cmd_snapshot(args: argparse.Namespace, adb: Adb) -> int:
-    previous = load_last_snapshot(adb.serial) if args.diff else None
+    previous = load_last_snapshot(adb.serial)
     snapshot = _capture(args, adb)
+    insight = classify_screen(snapshot)
     save_last_snapshot(snapshot)
+    changed = (
+        previous is not None
+        and bool(previous.package)
+        and bool(snapshot.package)
+        and previous.package != snapshot.package
+    )
     if args.json:
         payload = snapshot.to_dict()
+        payload["insight"] = insight.to_dict()
+        if changed:
+            payload["foreground_changed"] = {
+                "from": previous.package,
+                "to": snapshot.package,
+            }
         if args.diff and previous is not None:
             payload["diff"] = diff_snapshots(previous, snapshot)
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
-    _print_snapshot_text(
+    lines = format_snapshot(
         snapshot,
         full_text=args.full_text,
         include_bounds=not args.no_bounds,
         show_dp=bool(getattr(args, "dp", False)),
-    )
+    ).splitlines()
+    if lines:
+        print(lines[0])
+    print(insight.to_text())
+    if changed:
+        print(
+            "warning: foreground app changed since last snapshot: "
+            f"{previous.package} -> {snapshot.package} "
+            "(possible ad/auto-jump; current screen shown above)"
+        )
+    if len(lines) > 1:
+        print("\n".join(lines[1:]))
     if args.diff:
         if previous is None:
             print("diff: no previous snapshot cached")
@@ -247,10 +282,15 @@ def cmd_audit(args: argparse.Namespace, adb: Adb) -> int:
         min_contrast=args.min_contrast,
         large_text_contrast=args.large_text_contrast,
     )
+    insight = classify_screen(snapshot)
     if args.json:
-        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+        payload = report.to_dict()
+        payload["insight"] = insight.to_dict()
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         print(report.to_text())
+        if insight.kind != "app":
+            print(insight.to_text())
     return 0
 
 
@@ -376,6 +416,31 @@ def cmd_events(args: argparse.Namespace, adb: Adb) -> int:
             f"  [{event.category}] {json.dumps(detail, ensure_ascii=False)}{suffix}"
         )
     return 0
+
+
+def cmd_skip(args: argparse.Namespace, adb: Adb) -> int:
+    snapshot = _capture(args, adb)
+    insight = classify_screen(snapshot)
+    targets = find_dismiss_targets(snapshot, insight)
+    if not targets and getattr(args, "ocr", "auto") != "never":
+        snapshot = _capture(args, adb, ocr="always")
+        insight = classify_screen(snapshot)
+        targets = find_dismiss_targets(snapshot, insight)
+    if not targets:
+        print(
+            f"no ad/skip control found (screen insight: {insight.kind}, "
+            f"score={insight.score})"
+        )
+        return 1
+    target = targets[0]
+    cx, cy = target.bounds.center
+    result_text = f"skipped {format_node(target)}"
+    return _do_action(
+        args,
+        adb,
+        lambda: tap(adb, cx, cy, long=False, settle_ms=0, node=target),
+        result_text,
+    )
 
 
 def cmd_scroll(args: argparse.Namespace, adb: Adb) -> int:
@@ -538,6 +603,7 @@ def cmd_logs(args: argparse.Namespace, adb: Adb) -> int:
 def cmd_launch(args: argparse.Namespace, adb: Adb) -> int:
     if args.deeplink:
         open_deeplink(adb, args.deeplink)
+        clear_last_snapshot(adb.serial)
         print(f"opened deeplink: {args.deeplink}")
         return 0
     package = args.package
@@ -546,6 +612,7 @@ def cmd_launch(args: argparse.Namespace, adb: Adb) -> int:
     if not package:
         raise ValueError("provide a package name or --deeplink URI")
     component = launch_app(adb, package)
+    clear_last_snapshot(adb.serial)
     print(f"launched {component}")
     return 0
 
@@ -557,6 +624,7 @@ def cmd_stop(args: argparse.Namespace, adb: Adb) -> int:
     if not package:
         raise ValueError("provide a package name")
     adb.shell(f"am force-stop {package}")
+    clear_last_snapshot(adb.serial)
     print(f"stopped {package}")
     return 0
 
@@ -807,6 +875,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--grep", help="filter output by substring")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_events)
+
+    p = sub.add_parser(
+        "skip",
+        help="detect an ad/splash skip or close control and tap it",
+    )
+    _add_snapshot_opts(p)
+    p.add_argument("--watch-ms", type=int, default=1200)
+    p.add_argument("--verify", action="store_true")
+    p.set_defaults(func=cmd_skip)
 
     p = sub.add_parser("scroll", help="swipe to scroll a screen or element")
     p.add_argument("direction", choices=["up", "down", "left", "right"])

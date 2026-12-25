@@ -51,3 +51,10 @@ def save_last_snapshot(snapshot: Snapshot) -> Path:
         encoding="utf-8",
     )
     return path
+
+
+def clear_last_snapshot(serial: str) -> None:
+    try:
+        snapshot_path(serial).unlink(missing_ok=True)
+    except OSError:
+        pass

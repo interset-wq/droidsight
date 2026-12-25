@@ -285,8 +285,14 @@ public class AgentService extends AccessibilityService {
                     result.put("ok", true);
                     result.put("service", true);
                     result.put("version", "0.1.0");
-                    result.put("package", lastPackage);
-                    result.put("activity", lastClassName);
+                    AccessibilityNodeInfo root = getRootInActiveWindow();
+                    String currentPackage = root != null && root.getPackageName() != null
+                            ? root.getPackageName().toString()
+                            : lastPackage;
+                    result.put("package", currentPackage);
+                    result.put("activity", currentPackage != null && currentPackage.equals(lastClassPackage)
+                            ? lastClassName
+                            : "");
                     writeJson(out, 200, result);
                 } else if ("GET".equals(method) && "/snapshot".equals(path)) {
                     writeJson(out, 200, buildSnapshot());

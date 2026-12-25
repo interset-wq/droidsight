@@ -126,8 +126,9 @@ def format_feedback(events: Iterable[UiEvent], *, watch_ms: int = 0) -> str:
             short = event.class_name.rsplit(".", 1)[-1]
             if short and short != "null":
                 cls = f" ({short})"
+        pkg = f" pkg={event.package}" if event.package else ""
         lines.append(
-            f"  [{event.category}] {json.dumps(detail, ensure_ascii=False)}{cls}"
+            f"  [{event.category}] {json.dumps(detail, ensure_ascii=False)}{cls}{pkg}"
         )
     return "\n".join(lines)
 
@@ -231,6 +232,7 @@ class FeedbackSession:
 
     def __init__(self, adb: Adb, watch_ms: int) -> None:
         self.watch_ms = max(0, watch_ms)
+        self.adb = adb
         self.companion = getattr(adb, "companion", None)
         self.watcher = (
             EventWatcher(adb)
@@ -239,8 +241,25 @@ class FeedbackSession:
         )
         self.available = False
         self.cursor = 0
+        self.before_package = ""
+        self.after_package = ""
 
     def begin(self) -> None:
+        if self.companion is not None:
+            try:
+                health = self.companion.health()
+                self.before_package = str(health.get("package") or "")
+            except Exception:  # noqa: BLE001
+                pass
+        if not self.before_package:
+            try:
+                from .cache import load_last_snapshot
+
+                cached = load_last_snapshot(self.adb.serial)  # type: ignore[attr-defined]
+                if cached is not None:
+                    self.before_package = cached.package
+            except Exception:  # noqa: BLE001
+                pass
         if self.watch_ms <= 0:
             return
         if self.companion is not None:
@@ -261,17 +280,44 @@ class FeedbackSession:
 
     def finish(self) -> list[UiEvent]:
         if self.watch_ms <= 0:
+            if self.companion is not None:
+                try:
+                    health = self.companion.health()
+                    live_package = str(health.get("package") or "")
+                    if live_package:
+                        self.after_package = live_package
+                except Exception:  # noqa: BLE001
+                    pass
             return []
         if self.companion is not None and self.available:
             try:
                 records = self.companion.events_since(self.cursor, self.watch_ms)
-                return events_from_records(records)
+                events = events_from_records(records)
             except Exception:  # noqa: BLE001
                 return []
-        if self.watcher is None:
+        elif self.watcher is not None:
+            if not self.available:
+                self.watcher.stop()
+                return []
+            time.sleep(self.watch_ms / 1000.0)
+            events = self.watcher.stop()
+        else:
             return []
-        if not self.available:
-            self.watcher.stop()
-            return []
-        time.sleep(self.watch_ms / 1000.0)
-        return self.watcher.stop()
+        package = self.before_package
+        for event in events:
+            if (
+                event.event_type == "TYPE_WINDOW_STATE_CHANGED"
+                and event.package
+                and "inputmethod" not in event.package.lower()
+            ):
+                package = event.package
+        if self.companion is not None:
+            try:
+                health = self.companion.health()
+                live_package = str(health.get("package") or "")
+                if live_package:
+                    package = live_package
+            except Exception:  # noqa: BLE001
+                pass
+        self.after_package = package
+        return events
