@@ -3,6 +3,8 @@ import unittest
 from droidsight.model import Bounds, Snapshot, UiNode
 from droidsight.ui import (
     assign_refs,
+    enrich_a11y_nodes,
+    humanize_resource_id,
     diff_snapshots,
     find_matches,
     format_snapshot,
@@ -107,6 +109,72 @@ class UiParsingTest(unittest.TestCase):
         full = format_snapshot(snap, full_text=True)
         self.assertIn("x" * 300, full)
 
+
+class EnrichNodesTest(unittest.TestCase):
+    def test_merges_duplicate_clickable_wrapper_and_labeled_child(self):
+        wrapper = UiNode(
+            source="a11y",
+            resource_id="com.app:id/menuAvatar",
+            class_name="android.view.View",
+            bounds=Bounds(87, 294, 237, 510),
+            depth=2,
+            clickable=True,
+            ref="e1",
+        )
+        child = UiNode(
+            source="a11y",
+            desc="Profile",
+            class_name="android.view.View",
+            bounds=Bounds(88, 294, 236, 510),
+            depth=3,
+            ref="e2",
+        )
+        icon = UiNode(
+            source="a11y",
+            resource_id="com.app:id/icon",
+            class_name="android.widget.ImageView",
+            bounds=Bounds(100, 310, 200, 400),
+            depth=4,
+            ref="e3",
+        )
+        nodes = enrich_a11y_nodes([wrapper, child, icon])
+        self.assertEqual(len(nodes), 1)
+        merged = nodes[0]
+        self.assertEqual(merged.desc, "Profile")
+        self.assertTrue(merged.clickable)
+        self.assertEqual(merged.resource_id, "com.app:id/menuAvatar")
+
+    def test_infers_descendant_label_and_humanizes_icon_id(self):
+        button = UiNode(
+            source="a11y",
+            class_name="android.view.View",
+            bounds=Bounds(100, 100, 500, 180),
+            depth=1,
+            clickable=True,
+            ref="e1",
+        )
+        label = UiNode(
+            source="a11y",
+            text="Start",
+            class_name="android.widget.TextView",
+            bounds=Bounds(120, 110, 300, 170),
+            depth=2,
+            ref="e2",
+        )
+        overflow = UiNode(
+            source="a11y",
+            resource_id="com.app:id/overflowTab",
+            class_name="android.view.ViewGroup",
+            bounds=Bounds(900, 2200, 1040, 2340),
+            depth=1,
+            clickable=True,
+            ref="e3",
+        )
+        nodes = enrich_a11y_nodes([button, label, overflow])
+        self.assertEqual(nodes[0].inferred_label, "Start")
+        self.assertEqual(nodes[2].inferred_label, "overflow tab")
+        self.assertEqual(humanize_resource_id("com.app:id/menuAvatar"), "menu avatar")
+        self.assertEqual(humanize_resource_id("com.app:id/icon"), "")
 
 class MatchAndDiffTest(unittest.TestCase):
     def _snapshot(self, nodes):

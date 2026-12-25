@@ -10,7 +10,7 @@ import time
 from .adb import Adb, AdbError
 from .model import Snapshot, UiNode
 from .ocr import OcrError, ocr_png, png_size
-from .ui import assign_refs, parse_ui_dump
+from .ui import assign_refs, enrich_a11y_nodes, parse_ui_dump
 
 
 class SnapshotError(RuntimeError):
@@ -232,7 +232,8 @@ def capture_snapshot(
         package = parsed.package
         rotation = parsed.rotation
 
-    labeled = [n for n in a11y_nodes if n.text or n.desc]
+    a11y_nodes = enrich_a11y_nodes(a11y_nodes)
+    labeled = [n for n in a11y_nodes if n.text or n.desc or n.tooltip or n.hint]
     label_chars = sum(len(n.text) + len(n.desc) for n in labeled)
     has_webview = any("WebView" in n.class_name for n in a11y_nodes)
     auto_ocr = label_chars < 20 or (has_webview and len(labeled) < 5)

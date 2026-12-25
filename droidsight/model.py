@@ -60,6 +60,11 @@ class UiNode:
     resource_id: str = ""
     class_name: str = ""
     package: str = ""
+    tooltip: str = ""
+    hint: str = ""
+    state_description: str = ""
+    error: str = ""
+    inferred_label: str = ""
     bounds: Bounds = field(default_factory=lambda: Bounds(0, 0, 0, 0))
     depth: int = 0
     clickable: bool = False
@@ -88,7 +93,17 @@ class UiNode:
 
     @property
     def label(self) -> str:
-        return self.text or self.desc or self.short_id or self.short_class
+        return (
+            self.text
+            or self.desc
+            or self.tooltip
+            or self.hint
+            or self.state_description
+            or self.error
+            or self.inferred_label
+            or self.short_id
+            or self.short_class
+        )
 
     @property
     def flags(self) -> list[str]:
@@ -120,6 +135,11 @@ class UiNode:
             "resource_id": self.resource_id,
             "class": self.class_name,
             "package": self.package,
+            "tooltip": self.tooltip,
+            "hint": self.hint,
+            "state_description": self.state_description,
+            "error": self.error,
+            "inferred_label": self.inferred_label,
             "bounds": self.bounds.to_list(),
             "center": list(self.bounds.center),
             "depth": self.depth,
@@ -139,6 +159,11 @@ class UiNode:
             resource_id=data.get("resource_id", ""),
             class_name=data.get("class", ""),
             package=data.get("package", ""),
+            tooltip=data.get("tooltip", ""),
+            hint=data.get("hint", ""),
+            state_description=data.get("state_description", ""),
+            error=data.get("error", ""),
+            inferred_label=data.get("inferred_label", ""),
             bounds=Bounds.from_list(data.get("bounds", [0, 0, 0, 0])),
             depth=int(data.get("depth", 0)),
             clickable="click" in flags,

@@ -223,6 +223,27 @@ feedback: 2 event(s)
   wrapper and its clickable child, and collapses duplicate nodes with identical
   bounds so `tap` does not fail on fake ambiguity.
 
+### Icon-heavy apps
+
+Many modern apps replace text with icons and use thin semantic wrappers. On
+snapshot enrichment `droidsight`:
+
+- merges near-identical clickable wrappers with a labeled child (`menuAvatar`
+  + child description "个人档案" → one clickable node with both);
+- propagates a descendant label to an unlabeled clickable container (a tab
+  whose text is a child `TextView`);
+- reads `tooltipText`, `hintText`, `stateDescription` and `error` from
+  accessibility nodes when available;
+- derives a readable `inferred="..."` hint from camelCase/snake_case resource
+  ids (e.g. `overflowTab` → `"overflow tab"`, `tabPracticeHub` →
+  `"tab practice hub"`), which also participates in `find`/`tap` queries;
+- drops generic unlabeled `icon`/background children inside labeled controls.
+
+This was exercised against Duolingo, Discord, Telegram and WeChat. On Duolingo
+it reduced the live screen from 58 noisy nodes to 35 meaningful nodes while
+labeling previously anonymous icon buttons.
+
+### OCR fallback
 ### OCR fallback
 ### OCR fallback
 

@@ -484,13 +484,22 @@ public class AgentService extends AccessibilityService {
         boolean checkable = node.isCheckable();
         boolean checked = node.isChecked();
         boolean scrollable = node.isScrollable();
+        String tooltip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? safe(node.getTooltipText())
+                : "";
+        String hint = safe(node.getHintText());
+        String stateDescription = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? safe(node.getStateDescription())
+                : "";
+        String error = safe(node.getError());
         boolean editable = node.isEditable();
         boolean focused = node.isFocused();
         boolean selected = node.isSelected();
         boolean enabled = node.isEnabled();
         boolean meaningful = !text.isEmpty() || !desc.isEmpty() || !rid.isEmpty()
-                || clickable || longClickable || checkable || checked || scrollable
-                || editable || focused || selected;
+                || !tooltip.isEmpty() || !hint.isEmpty() || !stateDescription.isEmpty()
+                || !error.isEmpty() || clickable || longClickable || checkable
+                || checked || scrollable || editable || focused || selected;
         int nextDepth = depth;
         if (meaningful) {
             try {
@@ -501,6 +510,10 @@ public class AgentService extends AccessibilityService {
                 item.put("resource_id", rid);
                 item.put("class", cls);
                 item.put("package", pkg);
+                item.put("tooltip", tooltip);
+                item.put("hint", hint);
+                item.put("state_description", stateDescription);
+                item.put("error", error);
                 JSONArray b = new JSONArray();
                 b.put(bounds.left);
                 b.put(bounds.top);

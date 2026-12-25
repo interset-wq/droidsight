@@ -25,3 +25,9 @@
   command/MCP tool.
 - Target resolution collapses identical-bounds accessibility duplicates and
   prefers interactive nodes when a label is exposed on wrapper and child.
+- Icon-heavy UI enrichment: merge near-identical clickable wrappers with
+  labeled children, propagate descendant labels to unlabeled interactive
+  containers, expose tooltip/hint/state/error semantics from the accessibility
+  agent, derive readable hints from camelCase resource ids (searchable and
+  displayed as `inferred=...`), and drop generic unlabeled icon children.
+

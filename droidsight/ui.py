@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 import json
+import re
 import xml.etree.ElementTree as ET
 
 from .model import Bounds, Snapshot, UiNode
@@ -127,6 +128,177 @@ def parse_ui_dump(xml_text: str) -> ParsedHierarchy:
     )
 
 
+def _has_semantics(node: UiNode) -> bool:
+    return bool(
+        node.text
+        or node.desc
+        or node.tooltip
+        or node.hint
+        or node.state_description
+        or node.error
+        or node.inferred_label
+    )
+
+
+def _is_interactive(node: UiNode) -> bool:
+    return bool(
+        node.clickable
+        or node.long_clickable
+        or node.editable
+        or node.checkable
+        or node.scrollable
+    )
+
+
+def humanize_resource_id(resource_id: str) -> str:
+    if not resource_id:
+        return ""
+    rid = resource_id.rsplit("/", 1)[-1]
+    rid = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", rid)
+    rid = re.sub(r"[_\-.]+", " ", rid)
+    words = [w.lower() for w in rid.split() if w]
+    if not words:
+        return ""
+    generic = {
+        "icon",
+        "image",
+        "view",
+        "background",
+        "content",
+        "root",
+        "container",
+        "layout",
+        "selectablebackground",
+        "iconplaceholder",
+    }
+    if all(w in generic for w in words):
+        return ""
+    return " ".join(words)
+
+
+def _merge_node_into(primary: UiNode, other: UiNode) -> None:
+    if not primary.text and other.text:
+        primary.text = other.text
+    if not primary.desc and other.desc:
+        primary.desc = other.desc
+    if not primary.tooltip and other.tooltip:
+        primary.tooltip = other.tooltip
+    if not primary.hint and other.hint:
+        primary.hint = other.hint
+    if not primary.state_description and other.state_description:
+        primary.state_description = other.state_description
+    if not primary.error and other.error:
+        primary.error = other.error
+    if not primary.inferred_label and other.inferred_label:
+        primary.inferred_label = other.inferred_label
+    if not primary.resource_id and other.resource_id:
+        primary.resource_id = other.resource_id
+    primary.clickable = primary.clickable or other.clickable
+    primary.long_clickable = primary.long_clickable or other.long_clickable
+    primary.checkable = primary.checkable or other.checkable
+    primary.checked = primary.checked or other.checked
+    primary.scrollable = primary.scrollable or other.scrollable
+    primary.editable = primary.editable or other.editable
+    primary.focused = primary.focused or other.focused
+    primary.selected = primary.selected or other.selected
+    primary.enabled = primary.enabled and other.enabled
+
+
+def enrich_a11y_nodes(nodes: list[UiNode]) -> list[UiNode]:
+    """Merge accessibility duplicates and derive readable labels for icons.
+
+    uiautomator and Android accessibility often expose a clickable wrapper with
+    no label next to its labeled/icon child with identical bounds, or a
+    clickable tab whose only text is a child TextView. This pass merges safe
+    same-bounds duplicates, propagates descendant labels to unlabeled
+    interactive containers, derives hints from camelCase resource ids and drops
+    generic unlabeled icon children inside labeled interactive controls.
+    """
+    if not nodes:
+        return []
+    def bounds_close(a: Bounds, b: Bounds, tolerance: int = 3) -> bool:
+        return (
+            abs(a.left - b.left) <= tolerance
+            and abs(a.top - b.top) <= tolerance
+            and abs(a.right - b.right) <= tolerance
+            and abs(a.bottom - b.bottom) <= tolerance
+        )
+
+    def compatible_labels(a: UiNode, b: UiNode) -> bool:
+        if not _has_semantics(a) or not _has_semantics(b):
+            return True
+        return a.label == b.label
+
+    merged: list[UiNode] = []
+    for node in nodes:
+        existing_index = None
+        for idx, existing in enumerate(merged):
+            if bounds_close(existing.bounds, node.bounds) and compatible_labels(
+                existing, node
+            ):
+                existing_index = idx
+                break
+        if existing_index is None:
+            merged.append(node)
+            continue
+        existing = merged[existing_index]
+        primary, other = existing, node
+        if _is_interactive(node) and not _is_interactive(existing):
+            primary, other = node, existing
+            merged[existing_index] = primary
+        _merge_node_into(primary, other)
+
+    # Propagate descendant label to unlabeled interactive containers.
+    for i, node in enumerate(merged):
+        if not _is_interactive(node) or _has_semantics(node):
+            continue
+        label = ""
+        for child in merged[i + 1 :]:
+            if child.depth <= node.depth:
+                break
+            if child.bounds.left < node.bounds.left or child.bounds.top < node.bounds.top:
+                continue
+            if child.bounds.right > node.bounds.right or child.bounds.bottom > node.bounds.bottom:
+                continue
+            if _has_semantics(child):
+                candidate = child.label
+                if candidate and len(candidate) <= 80:
+                    label = candidate
+                    break
+        if not label:
+            label = humanize_resource_id(node.resource_id)
+        if label:
+            node.inferred_label = label
+
+    # Drop generic unlabeled icon/background children nested inside an
+    # interactive ancestor that already has a semantic label.
+    result: list[UiNode] = []
+    for node in merged:
+        if not _is_interactive(node) and not _has_semantics(node):
+            ancestor_labeled = False
+            for prev in reversed(result):
+                if prev.depth >= node.depth:
+                    continue
+                if (
+                    prev.bounds.left <= node.bounds.left
+                    and prev.bounds.top <= node.bounds.top
+                    and prev.bounds.right >= node.bounds.right
+                    and prev.bounds.bottom >= node.bounds.bottom
+                    and _is_interactive(prev)
+                    and _has_semantics(prev)
+                ):
+                    ancestor_labeled = True
+                    break
+                if prev.depth == 0:
+                    break
+            if ancestor_labeled:
+                continue
+            if not node.resource_id:
+                continue
+        result.append(node)
+    return result
+
+
 def assign_refs(nodes: list[UiNode]) -> None:
     for index, node in enumerate(nodes, 1):
         node.ref = f"e{index}"
@@ -153,6 +325,16 @@ def format_node(
         parts.append(f"text={_quote(node.text, full_text)}")
     if node.desc and node.desc != node.text:
         parts.append(f"desc={_quote(node.desc, full_text)}")
+    if node.tooltip and node.tooltip not in {node.text, node.desc}:
+        parts.append(f"tooltip={_quote(node.tooltip, full_text)}")
+    if node.hint and node.hint not in {node.text, node.desc}:
+        parts.append(f"hint={_quote(node.hint, full_text)}")
+    if node.state_description:
+        parts.append(f"state={_quote(node.state_description, full_text)}")
+    if node.error:
+        parts.append(f"error={_quote(node.error, full_text)}")
+    if node.inferred_label:
+        parts.append(f"inferred={_quote(node.inferred_label, full_text)}")
     if node.short_id:
         parts.append(f"id={node.short_id}")
     cx, cy = node.bounds.center
@@ -329,7 +511,18 @@ def find_matches(
         candidates = [n for n in candidates if matches_field(n.text, text, exact_only=False)]
     if query is not None:
         def searchable(n: UiNode) -> list[str]:
-            return [n.text, n.desc, n.resource_id, n.short_id, n.class_name, n.short_class]
+            return [
+                n.text,
+                n.desc,
+                n.tooltip,
+                n.hint,
+                n.state_description,
+                n.inferred_label,
+                n.resource_id,
+                n.short_id,
+                n.class_name,
+                n.short_class,
+            ]
 
         def qmatch(n: UiNode, exact: bool) -> bool:
             for field in searchable(n):
